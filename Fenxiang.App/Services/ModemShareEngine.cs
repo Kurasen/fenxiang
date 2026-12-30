@@ -1881,7 +1881,7 @@ public sealed class ModemShareEngine : IDisposable
         ModemCellularNetInfo? capturedCellInfo = null;
         Action? remoteStoppedCallback = null;
 
-        void StartTdcReader(TdcChannel ch, bool isSignal, bool isManual = false)
+        void StartTdcReader(TdcChannel ch, string channelName, bool isSignal, bool isManual = false)
         {
             bgTasks.Add(Task.Run(async () =>
             {
@@ -1890,8 +1890,16 @@ public sealed class ModemShareEngine : IDisposable
                     var data = await ch.ReadBytesAsync(bgCt).ConfigureAwait(false);
                     if (data is null)
                     {
-                        if (isSignal && !bgCt.IsCancellationRequested)
-                            remoteStoppedCallback?.Invoke();
+                        if (!bgCt.IsCancellationRequested)
+                        {
+                            var reason = ch.LastReadCloseReason ?? "unknown";
+                            Trace($"modem_tdc_closed:{channelName}:{reason}");
+                            if (isSignal)
+                            {
+                                Trace($"modem_remote_stop:signal_closed:{reason}");
+                                remoteStoppedCallback?.Invoke();
+                            }
+                        }
                         break;
                     }
 
@@ -1920,6 +1928,8 @@ public sealed class ModemShareEngine : IDisposable
                     if (data.Length >= 24 &&
                         BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(22, 2)) == DModemProtocol.UnsolIdModemStopped)
                     {
+                        var receiver = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12, 4));
+                        Trace($"modem_remote_stop:unsol_14004:ch={channelName},r={receiver},len={data.Length}");
                         remoteStoppedCallback?.Invoke();
                     }
                 }
@@ -1933,14 +1943,14 @@ public sealed class ModemShareEngine : IDisposable
         try
         {
             chManual = await TdcChannel.OpenAsync(
-                derivedKey, authSeq, localUuid, "com.huawei.boosterd.manualhandshake",
+                derivedKey, authSeq, localUuid, "com.huawei.boosterd.manualhandshake", "manual",
                 signalIp, signalPort, signalRouteType, signalOpenFlags, signalBind, Trace, ct).ConfigureAwait(false);
             if (chManual is null)
             {
                 Trace("modem_stage_fail:tdc_manual");
                 return null;
             }
-            StartTdcReader(chManual, isSignal: false, isManual: true);
+            StartTdcReader(chManual, "manual", isSignal: false, isManual: true);
 
             var manualReply = await WaitWithTimeoutAsync(manualHsTcs.Task, TimeSpan.FromSeconds(4), ct).ConfigureAwait(false);
             if (manualReply is not null)
@@ -1957,14 +1967,14 @@ public sealed class ModemShareEngine : IDisposable
             }
 
             chSignal = await TdcChannel.OpenAsync(
-                derivedKey, authSeq, localUuid, "com.huawei.boosterd.signal",
+                derivedKey, authSeq, localUuid, "com.huawei.boosterd.signal", "signal",
                 signalIp, signalPort, signalRouteType, signalOpenFlags, signalBind, Trace, ct).ConfigureAwait(false);
             if (chSignal is null)
             {
                 Trace("modem_stage_fail:tdc_signal");
                 return null;
             }
-            StartTdcReader(chSignal, isSignal: true);
+            StartTdcReader(chSignal, "signal", isSignal: true);
 
             if (await WaitWithTimeoutAsync(capNegTcs.Task, TimeSpan.FromSeconds(6), ct).ConfigureAwait(false) is null)
             {
@@ -1991,7 +2001,7 @@ public sealed class ModemShareEngine : IDisposable
             if (!string.IsNullOrWhiteSpace(userIp) && userPort > 0)
             {
                 chUser = await TdcChannel.OpenAsync(
-                    derivedKey, authSeq, localUuid, "com.huawei.boosterd.user",
+                    derivedKey, authSeq, localUuid, "com.huawei.boosterd.user", "user",
                     userIp, userPort, userRouteType, userOpenFlags, userBind, Trace, ct).ConfigureAwait(false);
             }
 
@@ -2000,7 +2010,7 @@ public sealed class ModemShareEngine : IDisposable
                 Trace("modem_stage_fail:tdc_user");
                 return null;
             }
-            StartTdcReader(chUser, isSignal: false);
+            StartTdcReader(chUser, "user", isSignal: false);
             await Task.Delay(700, ct).ConfigureAwait(false);
 
             await chSignal.SendBytesAsync(DModemProtocol.BuildCellularDataRequest(isActive: true), ct).ConfigureAwait(false);
@@ -2795,15 +2805,20 @@ public sealed class ModemShareEngine : IDisposable
         private readonly TcpClient _tcp;
         private readonly NetworkStream _stream;
         private readonly byte[] _channelKey;
+        private readonly string _channelName;
+        private readonly Action<string>? _trace;
         private int _txSeq;
 
         public bool IsOpen { get; private set; }
+        public string? LastReadCloseReason { get; private set; }
 
-        private TdcChannel(TcpClient tcp, NetworkStream stream, byte[] channelKey)
+        private TdcChannel(TcpClient tcp, NetworkStream stream, byte[] channelKey, string channelName, Action<string>? trace)
         {
             _tcp = tcp;
             _stream = stream;
             _channelKey = channelKey;
+            _channelName = channelName;
+            _trace = trace;
             IsOpen = true;
         }
 
@@ -2812,6 +2827,7 @@ public sealed class ModemShareEngine : IDisposable
             int authSeq,
             string localUuid,
             string sessionName,
+            string channelName,
             string targetIp,
             int targetPort,
             int routeType,
@@ -2835,9 +2851,9 @@ public sealed class ModemShareEngine : IDisposable
                 try
                 {
                     tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
-                    tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 10);
-                    tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 3);
-                    tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+                    tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 20);
+                    tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 5);
+                    tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 4);
                 }
                 catch (SocketException)
                 {
@@ -2878,7 +2894,7 @@ public sealed class ModemShareEngine : IDisposable
                     return null;
                 }
 
-                return new TdcChannel(tcp, stream, channelKey);
+                return new TdcChannel(tcp, stream, channelKey, channelName, trace);
             }
             catch (Exception ex)
             {
@@ -2922,20 +2938,56 @@ public sealed class ModemShareEngine : IDisposable
             var head = new byte[SoftBusModemFraming.TdcDataHeadSize];
             try
             {
-                await _stream.ReadExactlyAsync(head, ct).ConfigureAwait(false);
-                var dataLen = BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(12, 4));
-                if (dataLen > SoftBusModemFraming.MaxPacketSize)
+                while (true)
                 {
-                    IsOpen = false;
-                    return null;
-                }
+                    await _stream.ReadExactlyAsync(head, ct).ConfigureAwait(false);
+                    var magic = BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(0, 4));
+                    var flags = BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(8, 4));
+                    var dataLen = BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(12, 4));
+                    if (magic != SoftBusModemFraming.Magic || dataLen > SoftBusModemFraming.MaxPacketSize)
+                    {
+                        LastReadCloseReason = $"bad_head:magic=0x{magic:X8},flag={flags},len={dataLen}";
+                        IsOpen = false;
+                        return null;
+                    }
 
-                var enc = new byte[dataLen];
-                await _stream.ReadExactlyAsync(enc, ct).ConfigureAwait(false);
-                return SoftBusModemCrypto.DecryptRawAesGcm(_channelKey, enc);
+                    byte[] enc = dataLen == 0 ? Array.Empty<byte>() : new byte[dataLen];
+                    if (dataLen > 0)
+                        await _stream.ReadExactlyAsync(enc, ct).ConfigureAwait(false);
+
+                    var minCipherLen = SoftBusModemCrypto.IvLength + SoftBusModemCrypto.TagLength;
+                    if (dataLen == 0 || dataLen < minCipherLen || (flags != SoftBusModemFraming.FlagBytes && flags != 2))
+                    {
+                        _trace?.Invoke($"modem_tdc_ctrl_skip:{_channelName}:flag={flags},len={dataLen}");
+                        continue;
+                    }
+
+                    return SoftBusModemCrypto.DecryptRawAesGcm(_channelKey, enc);
+                }
             }
-            catch
+            catch (EndOfStreamException)
             {
+                LastReadCloseReason = "eof";
+                IsOpen = false;
+                return null;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                LastReadCloseReason = "canceled";
+                IsOpen = false;
+                return null;
+            }
+            catch (IOException ioEx)
+            {
+                LastReadCloseReason = ioEx.InnerException is SocketException se
+                    ? $"sock:{se.SocketErrorCode}"
+                    : "io_err";
+                IsOpen = false;
+                return null;
+            }
+            catch (Exception ex)
+            {
+                LastReadCloseReason = $"err:{ex.GetType().Name}";
                 IsOpen = false;
                 return null;
             }
