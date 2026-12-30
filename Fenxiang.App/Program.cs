@@ -94,6 +94,9 @@ internal static class Program
         if (HasSwitch(args, "--probe-p2p-gc"))
             return RunProbeP2pGc(args);
 
+        if (HasSwitch(args, "--probe-modem"))
+            return RunProbeModem(args);
+
         if (args.Length > 0 &&
             string.Equals(args[0], "--shell-send", StringComparison.Ordinal))
         {
@@ -899,6 +902,85 @@ internal static class Program
         {
             Console.Error.WriteLine("probe_err: " + ex.GetType().Name + ": " + ex.Message);
             return 1;
+        }
+    }
+
+    private static int RunProbeModem(string[] args)
+    {
+        if (!IsAdministrator())
+        {
+            Console.Error.WriteLine("error: --probe-modem requires administrator privileges.");
+            return 2;
+        }
+
+        var holdSeconds = 10;
+        var trustPath = SharedDataPaths.ModemTrustPath(SharedDataPaths.DefaultProgramDataDir());
+
+        for (var i = 1; i < args.Length; i++)
+        {
+            var arg = args[i];
+            if (string.Equals(arg, "--trust", StringComparison.Ordinal))
+            {
+                if (i + 1 >= args.Length)
+                {
+                    Console.Error.WriteLine("missing value for --trust");
+                    return 2;
+                }
+
+                trustPath = Path.GetFullPath(args[++i]);
+            }
+            else if (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) &&
+                     parsed is > 0 and <= 300)
+            {
+                holdSeconds = parsed;
+            }
+            else
+            {
+                Console.Error.WriteLine("unknown option: " + arg);
+                return 2;
+            }
+        }
+
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            cts.Cancel();
+        };
+
+        var deviceName = ResolveProbeLanDeviceName();
+        using var engine = new ModemShareEngine(trustPath, tag => Console.WriteLine("[modem] " + tag));
+        try
+        {
+            var snap = engine.ConnectAsync(deviceName, applySystemRoute: true, cts.Token)
+                .GetAwaiter()
+                .GetResult();
+            if (!string.Equals(snap.State, "connected", StringComparison.Ordinal))
+            {
+                Console.Error.WriteLine($"MODEM_MODE_B_FAILED state={snap.State} message={snap.Message}");
+                return 1;
+            }
+
+            Console.WriteLine(
+                $"MODEM_MODE_B_ACTIVE transport={snap.TransportMode} peerP2pIp={snap.PeerP2pIp} dns=\"{snap.DnsSummary}\" mtu={snap.Mtu} holdSeconds={holdSeconds}");
+            Console.Out.Flush();
+
+            try
+            {
+                Task.Delay(TimeSpan.FromSeconds(holdSeconds), cts.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                // Graceful stop requested.
+            }
+
+            var endSnap = engine.GetSnapshot();
+            Console.WriteLine($"MODEM_MODE_B_STATS rxBytes={endSnap.RxBytes} txBytes={endSnap.TxBytes}");
+            return 0;
+        }
+        finally
+        {
+            engine.DisconnectAsync("probe_finished").GetAwaiter().GetResult();
         }
     }
 

@@ -6,6 +6,7 @@ using Fenxiang.Core.Config;
 using Fenxiang.Core.Ipc;
 using Fenxiang.Core.StarRiver;
 using Fenxiang.Radio;
+using Fenxiang.Radio.Modem;
 
 namespace Fenxiang.App.Service;
 
@@ -46,6 +47,7 @@ public static class ServiceBackgroundRunner
 
         private AppConfig _config = new();
         private ShareReceiveEngine? _rx;
+        private ModemShareEngine? _modem;
         private StarRiverIdentity? _lanIdentity;
         private StarRiverEngine? _lanEngine;
         private StarRiverDiscovery? _lanDiscovery;
@@ -82,6 +84,14 @@ public static class ServiceBackgroundRunner
             NetworkAvailabilityChangedEventHandler? availabilityHandler = null;
             try
             {
+                var cleanedRoutes = WindowsModemRouteManager.CleanupStaleRoutes();
+                if (cleanedRoutes > 0)
+                    WriteTrace("modem_stale_routes_cleaned:" + cleanedRoutes.ToString(CultureInfo.InvariantCulture));
+                if (ModemWifiDirectGcClient.RestoreDhcpIfStuckOnP2pStaticIp())
+                    WriteTrace("modem_stale_gc_static_ip_restored");
+
+                _modem = new ModemShareEngine(SharedDataPaths.ModemTrustPath(_dataDir), WriteTrace);
+
                 server = new ServiceIpcServer(
                     SharedDataPaths.IpcPath(_dataDir),
                     HandleRequestAsync,
@@ -134,6 +144,16 @@ public static class ServiceBackgroundRunner
                 {
                     // Best effort during service stop.
                 }
+
+                try
+                {
+                    _modem?.Dispose();
+                }
+                catch
+                {
+                    // Best effort during service stop.
+                }
+                _modem = null;
 
                 WriteTrace("service_stop");
             }
@@ -246,6 +266,12 @@ public static class ServiceBackgroundRunner
                 "send" => HandleSendAsync(request, ct),
                 "enqueue_send" => Task.FromResult(HandleEnqueue(request)),
                 "clear_log" => Task.FromResult(HandleClearLog()),
+                "modem_connect" => HandleModemConnectAsync(ct),
+                "modem_disconnect" => HandleModemDisconnectAsync(),
+                "modem_bind_start" => HandleModemBindStartAsync(request, ct),
+                "modem_bind_pin" => HandleModemBindPinAsync(request, ct),
+                "modem_bind_cancel" => HandleModemBindCancelAsync(),
+                "modem_unbind" => HandleModemUnbindAsync(),
                 _ => Task.FromResult(ServiceIpcResponse.Failure("unknown_command")),
             };
         }
@@ -261,6 +287,7 @@ public static class ServiceBackgroundRunner
         private ServiceIpcResponse HandleStatus()
         {
             ServiceStatusSnapshot snapshot;
+            var modemSnapshot = _modem?.GetSnapshot();
             lock (_stateLock)
             {
                 snapshot = new ServiceStatusSnapshot
@@ -276,10 +303,97 @@ public static class ServiceBackgroundRunner
                     LastReceivedBatch = _lastReceivedBatch,
                     SendEventSequence = _sendEventSequence,
                     LastSendEvent = _lastSendEvent,
+                    Modem = modemSnapshot,
                 };
             }
 
             return new ServiceIpcResponse { Ok = true, Status = snapshot };
+        }
+
+        private async Task<ServiceIpcResponse> HandleModemConnectAsync(CancellationToken ct)
+        {
+            var modem = _modem;
+            if (modem is null)
+                return ServiceIpcResponse.Failure("modem_unavailable");
+
+            var cfg = ConfigSnapshot();
+            var deviceName = string.IsNullOrWhiteSpace(cfg.DeviceName) ? Environment.MachineName : cfg.DeviceName;
+            var snapshot = await modem.ConnectAsync(deviceName, applySystemRoute: true, ct).ConfigureAwait(false);
+            var ok = string.Equals(snapshot.State, "connected", StringComparison.Ordinal);
+            return new ServiceIpcResponse
+            {
+                Ok = ok,
+                Error = ok ? null : "modem_connect_failed",
+                Modem = snapshot,
+            };
+        }
+
+        private async Task<ServiceIpcResponse> HandleModemDisconnectAsync()
+        {
+            var modem = _modem;
+            if (modem is null)
+                return ServiceIpcResponse.Failure("modem_unavailable");
+
+            var snapshot = await modem.DisconnectAsync().ConfigureAwait(false);
+            return new ServiceIpcResponse { Ok = true, Modem = snapshot };
+        }
+
+        private async Task<ServiceIpcResponse> HandleModemBindStartAsync(ServiceIpcRequest request, CancellationToken ct)
+        {
+            var modem = _modem;
+            if (modem is null)
+                return ServiceIpcResponse.Failure("modem_unavailable");
+
+            var cfg = ConfigSnapshot();
+            var deviceName = string.IsNullOrWhiteSpace(cfg.DeviceName) ? Environment.MachineName : cfg.DeviceName;
+            var snapshot = await modem.StartPinBindAsync(
+                request.ModemTargetIp,
+                request.ModemTargetPort ?? ModemShareEngine.DefaultAuthPort,
+                deviceName,
+                ct).ConfigureAwait(false);
+            var ok = string.Equals(snapshot.State, "awaiting_pin", StringComparison.Ordinal);
+            return new ServiceIpcResponse
+            {
+                Ok = ok,
+                Error = ok ? null : "modem_bind_start_failed",
+                Modem = snapshot,
+            };
+        }
+
+        private async Task<ServiceIpcResponse> HandleModemBindPinAsync(ServiceIpcRequest request, CancellationToken ct)
+        {
+            var modem = _modem;
+            if (modem is null)
+                return ServiceIpcResponse.Failure("modem_unavailable");
+
+            var snapshot = await modem.SubmitPinAsync(request.ModemPin ?? string.Empty, ct).ConfigureAwait(false);
+            var ok = snapshot.Bound && string.Equals(snapshot.State, "idle", StringComparison.Ordinal);
+            return new ServiceIpcResponse
+            {
+                Ok = ok,
+                Error = ok ? null : "modem_bind_pin_failed",
+                Modem = snapshot,
+            };
+        }
+
+        private async Task<ServiceIpcResponse> HandleModemBindCancelAsync()
+        {
+            var modem = _modem;
+            if (modem is null)
+                return ServiceIpcResponse.Failure("modem_unavailable");
+
+            var snapshot = await modem.CancelPinBindAsync().ConfigureAwait(false);
+            return new ServiceIpcResponse { Ok = true, Modem = snapshot };
+        }
+
+        private async Task<ServiceIpcResponse> HandleModemUnbindAsync()
+        {
+            var modem = _modem;
+            if (modem is null)
+                return ServiceIpcResponse.Failure("modem_unavailable");
+
+            var snapshot = await modem.UnbindAsync().ConfigureAwait(false);
+            return new ServiceIpcResponse { Ok = true, Modem = snapshot };
         }
 
         private async Task<ServiceIpcResponse> HandleReloadAsync(CancellationToken ct)
@@ -565,7 +679,7 @@ public static class ServiceBackgroundRunner
                                 txMs,
                                 txMbps));
                             UserSessionNotifier.TryNotify(
-                                "Fenxiang — 发送成功（局域网）",
+                                "Fenxiang — 发送成功",
                                 $"已发送 {lanRes.SentFiles.Count} 个文件");
                             SetStatusText("发送完成");
                             return lanResult;
@@ -631,7 +745,7 @@ public static class ServiceBackgroundRunner
                 && NetworkFilter.GetActivePhysicalSubnets().Count > 0)
             {
                 WriteTrace("rx_paused:single_broadcast_lan");
-                SetStatusText("局域网高速接收已就绪（单广播模式）");
+                SetStatusText("局域网高速接收已就绪");
                 return;
             }
             if (!HasUsableKey(config))
@@ -823,7 +937,7 @@ public static class ServiceBackgroundRunner
                 ? Path.GetFileName(res.SavedFiles[0])
                 : $"已自动接收 {res.SavedFiles.Count} 个文件";
             UserSessionNotifier.TryNotify(
-                "Fenxiang — 已自动接收（局域网）",
+                "Fenxiang — 已自动接收",
                 body,
                 saveDir);
         }

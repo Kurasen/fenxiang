@@ -4,10 +4,12 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Fenxiang.App.Service;
+using Fenxiang.App.Services;
 using Fenxiang.Core.Auth;
 using Fenxiang.Core.Config;
 using Fenxiang.Core.Identity;
@@ -20,6 +22,12 @@ namespace Fenxiang.App.UI;
 internal sealed class StatusSettingsForm : Form
 {
     private static readonly Color MutedColor = Color.FromArgb(96, 96, 96);
+    private static readonly int[] TrayRetryDelaysMs = [300, 600, 1000, 1500, 2000, 3000];
+    private static readonly int WmTaskbarCreated = unchecked((int)RegisterWindowMessage("TaskbarCreated"));
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegisterWindowMessageW")]
+    private static extern uint RegisterWindowMessage(string lpString);
 
     private readonly string _dataDir;
     private readonly AppConfigStore _store;
@@ -36,10 +44,22 @@ internal sealed class StatusSettingsForm : Form
     private readonly Button _serviceButton;
     private readonly Button _checkUpdateButton;
     private readonly CheckBox _singleBroadcastBox;
+    private readonly Label _modemStatusValue;
+    private readonly Button _modemToggleButton;
+    private readonly Button _modemBindButton;
+    private readonly Button _modemUnbindButton;
+    private readonly Container _trayComponents = new();
+    private readonly Icon _trayIconImage;
+    private readonly NotifyIcon _trayIcon;
+    private readonly ContextMenuStrip _trayMenu;
+    private readonly ToolStripMenuItem _trayModemItem;
 
     private readonly CancellationTokenSource _formCts = new();
     private readonly bool _serviceMode;
     private readonly bool _hasStartupHint;
+    private ModemShareEngine? _localModemEngine;
+    private ModemStatusSnapshot _lastModemSnapshot = new();
+    private bool _allowExit;
     private bool _updating;
 
     private long? _lastReceivedSequence;
@@ -57,7 +77,7 @@ internal sealed class StatusSettingsForm : Form
         StartupLog.Write("ui.status-settings.open");
 
         Text = "Fenxiang " + GetDisplayVersion() + " — 后台服务设置";
-        ClientSize = new Size(560, 426);
+        ClientSize = new Size(560, 518);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -75,7 +95,7 @@ internal sealed class StatusSettingsForm : Form
         _hint = new Label
         {
             Left = 16,
-            Top = 302,
+            Top = 396,
             Width = 528,
             Height = 108,
             ForeColor = MutedColor,
@@ -130,9 +150,60 @@ internal sealed class StatusSettingsForm : Form
             Top = 272,
             Width = 528,
             Height = 22,
-            Text = "同局域网仅显示单个广播（关闭重复蓝牙接收，优先 5684 高速通道）",
+            Text = "同局域网仅显示单个广播",
             Checked = _config.SingleBroadcastPreferLan,
         };
+
+        var modemGroup = new GroupBox
+        {
+            Left = 16,
+            Top = 300,
+            Width = 528,
+            Height = 88,
+            Text = "通信共享",
+        };
+        _modemStatusValue = new Label
+        {
+            Left = 12,
+            Top = 22,
+            Width = 504,
+            Height = 20,
+            AutoEllipsis = true,
+            Text = "未绑定手机",
+        };
+        _modemToggleButton = new Button
+        {
+            Left = 12,
+            Top = 48,
+            Width = 176,
+            Height = 30,
+            Text = "开启通信共享",
+            Enabled = false,
+        };
+        _modemBindButton = new Button
+        {
+            Left = 198,
+            Top = 48,
+            Width = 152,
+            Height = 30,
+            Text = "首次绑定手机…",
+        };
+        _modemUnbindButton = new Button
+        {
+            Left = 360,
+            Top = 48,
+            Width = 156,
+            Height = 30,
+            Text = "解除绑定",
+            Enabled = false,
+        };
+        modemGroup.Controls.AddRange(new Control[]
+        {
+            _modemStatusValue,
+            _modemToggleButton,
+            _modemBindButton,
+            _modemUnbindButton,
+        });
 
         Controls.AddRange(new Control[]
         {
@@ -158,6 +229,7 @@ internal sealed class StatusSettingsForm : Form
             _checkUpdateButton,
             clearLogButton,
             _singleBroadcastBox,
+            modemGroup,
             _hint,
         });
 
@@ -184,6 +256,9 @@ internal sealed class StatusSettingsForm : Form
             ShowHint("广播策略已保存，正在重载服务…");
             await ReloadAsync("广播策略已更新。");
         };
+        _modemToggleButton.Click += async (_, _) => await ToggleModemAsync();
+        _modemBindButton.Click += async (_, _) => await OpenModemBindDialogAsync();
+        _modemUnbindButton.Click += async (_, _) => await UnbindModemAsync();
         _serviceButton.Text = IsServiceInstalled() ? "卸载 Windows 后台服务" : "安装并启动 Windows 后台服务";
 
         DragEnter += OnFileDragEnter;
@@ -195,6 +270,7 @@ internal sealed class StatusSettingsForm : Form
 
         Shown += async (_, _) =>
         {
+            _ = EnsureTrayIconVisibleAsync();
             await RefreshStatusAsync();
             if (shellSendPaths is { Count: > 0 })
             {
@@ -210,10 +286,57 @@ internal sealed class StatusSettingsForm : Form
             _ = CheckForUpdatesAsync(interactive: false);
         };
 
+        _trayMenu = new ContextMenuStrip
+        {
+            RenderMode = ToolStripRenderMode.System,
+            ShowImageMargin = false,
+            ShowCheckMargin = true,
+            Font = Font,
+        };
+        var trayOpenItem = new ToolStripMenuItem("打开主界面");
+        trayOpenItem.Click += (_, _) => ShowMainWindow();
+        _trayModemItem = new ToolStripMenuItem("通信共享") { CheckOnClick = false };
+        _trayModemItem.Click += async (_, _) => await OnTrayModemClickAsync();
+        var trayExitItem = new ToolStripMenuItem("退出");
+        trayExitItem.Click += (_, _) => ExitApplication();
+
+        _trayMenu.Items.AddRange(new ToolStripItem[]
+        {
+            trayOpenItem,
+            new ToolStripSeparator(),
+            _trayModemItem,
+            new ToolStripSeparator(),
+            trayExitItem,
+        });
+        _trayMenu.Opening += (_, _) => _ = RefreshStatusAsync();
+
+        _trayIconImage = LoadAppIcon();
+        _trayIcon = new NotifyIcon(_trayComponents)
+        {
+            Icon = _trayIconImage,
+            Text = "Fenxiang",
+            ContextMenuStrip = _trayMenu,
+            Visible = false,
+        };
+        _trayIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+                ShowMainWindow();
+        };
+        _trayIcon.MouseDoubleClick += (_, _) => ShowMainWindow();
+
+        FormClosing += OnMainFormClosing;
         FormClosed += (_, _) =>
         {
             _pollTimer.Stop();
             _pollTimer.Dispose();
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayMenu.Dispose();
+            _trayComponents.Dispose();
+            _trayIconImage.Dispose();
+            _localModemEngine?.Dispose();
+            _localModemEngine = null;
             _formCts.Cancel();
             _formCts.Dispose();
         };
@@ -282,7 +405,7 @@ internal sealed class StatusSettingsForm : Form
             // ignore and fall back
         }
 
-        return SystemIcons.Application;
+        return (Icon)SystemIcons.Application.Clone();
     }
 
     private static Label CreateCaptionLabel(string text, int x, int y) => new()
@@ -427,7 +550,7 @@ internal sealed class StatusSettingsForm : Form
         {
             var answer = MessageBox.Show(
                 this,
-                "未检测到 7-Zip 解压工具。\n\n是否使用 Windows 自带的 winget 自动安装 7-Zip 并继续配置？\n（点击「否」也可手动解压后直接将文件夹拖入本窗口）",
+                "未检测到 7-Zip 解压工具。\n\n是否使用 Windows 自带的 winget 自动安装 7-Zip 并继续配置？",
                 "需要安装 7-Zip",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
@@ -682,7 +805,7 @@ internal sealed class StatusSettingsForm : Form
             if (response is { Ok: true, Status: { } status })
             {
                 _statusValue.Text = status.Running
-                    ? (status.Sending ? "运行中（正在发送）" : "运行中")
+                    ? (status.Sending ? "正在发送" : "运行中")
                     : "已停止";
                 _keyValue.Text = status.HasKey ? "已配置" : "未配置";
                 _saveValue.Text = string.IsNullOrWhiteSpace(status.SaveDirectory) ? "—" : status.SaveDirectory;
@@ -693,7 +816,7 @@ internal sealed class StatusSettingsForm : Form
                     var batchText = status.LastReceivedBatch is { } batch
                         ? $"{batch.FileCount} 个文件"
                         : "新文件";
-                    ShowHint($"已自动接收 {batchText}（序号 {status.ReceivedSequence}）");
+                    ShowHint($"已自动接收 {batchText}");
                 }
 
                 if (_lastSendEventSequence is long previousSend && status.SendEventSequence > previousSend)
@@ -702,12 +825,14 @@ internal sealed class StatusSettingsForm : Form
                     ShowHint(ev is null
                         ? "发送状态已更新。"
                         : ev.Ok
-                            ? $"发送成功（{ev.SentFiles} 个文件）。"
+                            ? $"发送成功：{ev.SentFiles} 个文件。"
                             : $"发送失败：{ev.Message}");
                 }
 
                 _lastReceivedSequence = status.ReceivedSequence;
                 _lastSendEventSequence = status.SendEventSequence;
+                if (status.Modem is not null)
+                    ApplyModemSnapshot(status.Modem);
             }
             else
             {
@@ -715,6 +840,8 @@ internal sealed class StatusSettingsForm : Form
                 _keyValue.Text = string.IsNullOrWhiteSpace(_config.Auth3KeyPath) ? "未配置" : "已配置";
                 _saveValue.Text = string.IsNullOrWhiteSpace(_config.SaveDirectory) ? "—" : _config.SaveDirectory;
                 _deviceNameValue.Text = string.IsNullOrWhiteSpace(_config.DeviceName) ? "—" : _config.DeviceName;
+                if (!_serviceMode && _localModemEngine is not null)
+                    ApplyModemSnapshot(_localModemEngine.GetSnapshot());
             }
         }
         catch
@@ -723,6 +850,344 @@ internal sealed class StatusSettingsForm : Form
         }
 
         _serviceButton.Text = IsServiceInstalled() ? "卸载 Windows 后台服务" : "安装并启动 Windows 后台服务";
+    }
+
+    private ModemShareEngine EnsureLocalModemEngine()
+        => _localModemEngine ??= new ModemShareEngine(SharedDataPaths.ModemTrustPath(_dataDir));
+
+    private string LocalDeviceName => string.IsNullOrWhiteSpace(_config.DeviceName)
+        ? Environment.MachineName
+        : _config.DeviceName;
+
+    private void ApplyModemSnapshot(ModemStatusSnapshot snap)
+    {
+        _lastModemSnapshot = snap;
+        var peer = string.IsNullOrWhiteSpace(snap.PeerDeviceName) ? "手机" : snap.PeerDeviceName;
+        var isConnected = string.Equals(snap.State, "connected", StringComparison.Ordinal);
+        var isBusy = snap.State is "connecting" or "disconnecting" or "binding" or "awaiting_pin";
+
+        if (isConnected)
+        {
+            var rxMb = snap.RxBytes / 1048576.0;
+            var txMb = snap.TxBytes / 1048576.0;
+            _modemStatusValue.Text = $"已连接 {peer} · 网关 {snap.PeerP2pIp} · ↓{rxMb:F2} / ↑{txMb:F2} MB";
+            _modemToggleButton.Text = "断开通信共享";
+            _modemToggleButton.Enabled = true;
+            _modemBindButton.Enabled = false;
+            _modemUnbindButton.Enabled = false;
+        }
+        else if (isBusy)
+        {
+            _modemStatusValue.Text = string.IsNullOrWhiteSpace(snap.Message) ? "正在处理…" : snap.Message;
+            _modemToggleButton.Enabled = false;
+            _modemBindButton.Enabled = false;
+            _modemUnbindButton.Enabled = false;
+        }
+        else if (snap.Bound)
+        {
+            _modemStatusValue.Text = $"已绑定 {peer} · {snap.Message}";
+            _modemToggleButton.Text = "开启通信共享";
+            _modemToggleButton.Enabled = true;
+            _modemBindButton.Enabled = true;
+            _modemUnbindButton.Enabled = true;
+        }
+        else
+        {
+            _modemStatusValue.Text = string.IsNullOrWhiteSpace(snap.Message) || snap.Message == "未连接"
+                ? "未绑定手机"
+                : snap.Message;
+            _modemToggleButton.Text = "开启通信共享";
+            _modemToggleButton.Enabled = false;
+            _modemBindButton.Enabled = true;
+            _modemUnbindButton.Enabled = false;
+        }
+
+        if (isConnected)
+        {
+            _trayModemItem.Checked = true;
+            _trayModemItem.Enabled = true;
+            _trayModemItem.Text = "通信共享";
+            _trayIcon.Text = "Fenxiang — 通信共享已连接";
+        }
+        else if (isBusy)
+        {
+            _trayModemItem.Checked = string.Equals(snap.State, "disconnecting", StringComparison.Ordinal);
+            _trayModemItem.Enabled = false;
+            _trayModemItem.Text = string.Equals(snap.State, "disconnecting", StringComparison.Ordinal)
+                ? "断开通信共享…"
+                : "连接通信共享…";
+            _trayIcon.Text = "Fenxiang — 通信共享处理中…";
+        }
+        else if (snap.Bound)
+        {
+            _trayModemItem.Checked = false;
+            _trayModemItem.Enabled = true;
+            _trayModemItem.Text = "通信共享";
+            _trayIcon.Text = "Fenxiang";
+        }
+        else
+        {
+            _trayModemItem.Checked = false;
+            _trayModemItem.Enabled = true;
+            _trayModemItem.Text = "通信共享";
+            _trayIcon.Text = "Fenxiang";
+        }
+    }
+
+    private void ShowMainWindow()
+    {
+        ShowInTaskbar = true;
+        Show();
+        if (WindowState == FormWindowState.Minimized)
+            WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    private void ExitApplication()
+    {
+        _allowExit = true;
+        Close();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (WmTaskbarCreated != 0 && m.Msg == WmTaskbarCreated && !IsDisposed)
+        {
+            TryRun(() =>
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Visible = true;
+            });
+        }
+
+        base.WndProc(ref m);
+    }
+
+    private bool IsTrayIconRegistered()
+    {
+        try
+        {
+            var field = typeof(NotifyIcon).GetField("_added", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? typeof(NotifyIcon).GetField("added", BindingFlags.Instance | BindingFlags.NonPublic);
+            return field?.GetValue(_trayIcon) is bool added && added;
+        }
+        catch
+        {
+            return _trayIcon.Visible;
+        }
+    }
+
+    private async Task EnsureTrayIconVisibleAsync()
+    {
+        if (IsDisposed)
+            return;
+
+        TryRun(() => _trayIcon.Visible = true);
+        if (IsTrayIconRegistered())
+        {
+            StartupLog.Write("ui.tray_icon.ready");
+            return;
+        }
+
+        foreach (var delayMs in TrayRetryDelaysMs)
+        {
+            try
+            {
+                await Task.Delay(delayMs, _formCts.Token).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (IsDisposed)
+                return;
+
+            TryRun(() =>
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Visible = true;
+            });
+            if (IsTrayIconRegistered())
+            {
+                StartupLog.Write("ui.tray_icon.ready");
+                return;
+            }
+        }
+
+        StartupLog.Write("ui.tray_icon.retry_failed");
+    }
+
+    private void OnMainFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
+        {
+            TryRun(() => _trayIcon.Visible = true);
+            if (!IsTrayIconRegistered())
+            {
+                e.Cancel = true;
+                ShowHint("系统托盘图标暂未就绪，已保留主窗口。");
+                return;
+            }
+
+            e.Cancel = true;
+            Hide();
+            ShowInTaskbar = false;
+        }
+    }
+
+    private async Task OnTrayModemClickAsync()
+    {
+        if (_lastModemSnapshot.Bound)
+        {
+            await ToggleModemAsync().ConfigureAwait(true);
+            return;
+        }
+
+        ShowMainWindow();
+        await OpenModemBindDialogAsync().ConfigureAwait(true);
+    }
+
+    private async Task ToggleModemAsync()
+    {
+        var disconnect = string.Equals(_lastModemSnapshot.State, "connected", StringComparison.Ordinal);
+        _modemToggleButton.Enabled = false;
+        _trayModemItem.Enabled = false;
+        _trayModemItem.Text = disconnect ? "断开通信共享…" : "连接通信共享…";
+        ShowHint(disconnect ? "正在断开通信共享并恢复默认路由…" : "正在触发手机通信共享…");
+
+        try
+        {
+            ModemStatusSnapshot snap;
+            if (_serviceMode)
+            {
+                var resp = await ServiceIpcClient.TrySendAsync(
+                    ServiceIpcPath,
+                    new ServiceIpcRequest { Command = disconnect ? "modem_disconnect" : "modem_connect" },
+                    45_000,
+                    _formCts.Token).ConfigureAwait(true);
+                if (resp?.Modem is null)
+                {
+                    ShowHint("后台服务未响应通信共享请求。");
+                    await RefreshStatusAsync().ConfigureAwait(true);
+                    return;
+                }
+
+                snap = resp.Modem;
+            }
+            else
+            {
+                var engine = EnsureLocalModemEngine();
+                snap = disconnect
+                    ? await engine.DisconnectAsync().ConfigureAwait(true)
+                    : await engine.ConnectAsync(LocalDeviceName, applySystemRoute: true, _formCts.Token).ConfigureAwait(true);
+            }
+
+            ApplyModemSnapshot(snap);
+            if (!string.IsNullOrWhiteSpace(snap.Message))
+                ShowHint(snap.Message);
+        }
+        catch (Exception ex)
+        {
+            ShowHint("通信共享操作失败：" + ex.Message);
+        }
+    }
+
+    private async Task OpenModemBindDialogAsync()
+    {
+        using var dialog = new ModemBindDialog(
+            Font,
+            async (ip, port) =>
+            {
+                if (_serviceMode)
+                {
+                    var resp = await ServiceIpcClient.TrySendAsync(
+                        ServiceIpcPath,
+                        new ServiceIpcRequest
+                        {
+                            Command = "modem_bind_start",
+                            ModemTargetIp = ip,
+                            ModemTargetPort = port,
+                        },
+                        110_000,
+                        _formCts.Token).ConfigureAwait(true);
+                    return resp?.Modem ?? new ModemStatusSnapshot { State = "error", Message = "后台服务未响应。" };
+                }
+
+                return await EnsureLocalModemEngine()
+                    .StartPinBindAsync(ip, port, LocalDeviceName, _formCts.Token)
+                    .ConfigureAwait(true);
+            },
+            async pin =>
+            {
+                if (_serviceMode)
+                {
+                    var resp = await ServiceIpcClient.TrySendAsync(
+                        ServiceIpcPath,
+                        new ServiceIpcRequest
+                        {
+                            Command = "modem_bind_pin",
+                            ModemPin = pin,
+                        },
+                        60_000,
+                        _formCts.Token).ConfigureAwait(true);
+                    return resp?.Modem ?? new ModemStatusSnapshot { State = "error", Message = "后台服务未响应。" };
+                }
+
+                return await EnsureLocalModemEngine()
+                    .SubmitPinAsync(pin, _formCts.Token)
+                    .ConfigureAwait(true);
+            },
+            async () =>
+            {
+                if (_serviceMode)
+                {
+                    _ = await ServiceIpcClient.TrySendAsync(
+                        ServiceIpcPath,
+                        new ServiceIpcRequest { Command = "modem_bind_cancel" },
+                        5_000,
+                        CancellationToken.None).ConfigureAwait(true);
+                }
+                else if (_localModemEngine is not null)
+                {
+                    _ = await _localModemEngine.CancelPinBindAsync().ConfigureAwait(true);
+                }
+            });
+
+        dialog.ShowDialog(this);
+        await RefreshStatusAsync().ConfigureAwait(true);
+        if (dialog.BindSucceeded)
+            ShowHint("绑定成功，可点击「开启通信共享」测试纯蓝牙触发。");
+    }
+
+    private async Task UnbindModemAsync()
+    {
+        var confirm = MessageBox.Show(
+            this,
+            "确定要解除通信共享绑定吗？解除后下次使用需重新输入连接码。",
+            "解除绑定",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question);
+        if (confirm != DialogResult.Yes)
+            return;
+
+        ModemStatusSnapshot snap;
+        if (_serviceMode)
+        {
+            var resp = await ServiceIpcClient.TrySendAsync(
+                ServiceIpcPath,
+                new ServiceIpcRequest { Command = "modem_unbind" },
+                15_000,
+                _formCts.Token).ConfigureAwait(true);
+            snap = resp?.Modem ?? new ModemStatusSnapshot { State = "idle", Message = "未绑定手机" };
+        }
+        else
+        {
+            snap = await EnsureLocalModemEngine().UnbindAsync().ConfigureAwait(true);
+        }
+
+        ApplyModemSnapshot(snap);
+        ShowHint(snap.Message);
     }
 
     private void OnFileDragEnter(object? sender, DragEventArgs e)
@@ -817,7 +1282,7 @@ internal sealed class StatusSettingsForm : Form
 
         var result = MessageBox.Show(
             this,
-            "检测到后台服务当前运行路径与本程序不同：\n当前服务：" + servicePath + "\n本程序：" + ExecutablePath + "（" + GetDisplayVersion() + "）\n\n是否将后台服务切换到本程序并重启服务？",
+            "检测到后台服务当前运行路径与本程序不同：\n当前服务：" + servicePath + "\n本程序：" + ExecutablePath + "\n\n是否将后台服务切换到本程序并重启服务？",
             "Fenxiang 后台服务路径不一致",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Question);
@@ -834,7 +1299,7 @@ internal sealed class StatusSettingsForm : Form
                 UseShellExecute = true,
                 Verb = "runas",
             });
-            Close();
+            ExitApplication();
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -876,7 +1341,7 @@ internal sealed class StatusSettingsForm : Form
             if (!result.HasUpdate || result.Latest is null)
             {
                 if (interactive)
-                    ShowHint($"当前已是最新版本（{GetDisplayVersion()}）。");
+                    ShowHint("当前已是最新版本。");
                 return;
             }
 
@@ -936,7 +1401,7 @@ internal sealed class StatusSettingsForm : Form
 
         var titleLabel = new Label
         {
-            Text = $"发现新版本：v{latest.Version}（当前 {GetDisplayVersion()}）",
+            Text = $"发现新版本：v{latest.Version}",
             Left = 16,
             Top = 16,
             Width = 448,
@@ -962,7 +1427,7 @@ internal sealed class StatusSettingsForm : Form
             Multiline = true,
             ScrollBars = ScrollBars.Vertical,
             Text = string.IsNullOrWhiteSpace(latest.ReleaseNotes)
-                ? "（无更新说明）"
+                ? "无更新说明"
                 : latest.ReleaseNotes.Replace("\r\n", "\n").Replace("\n", "\r\n"),
         };
         var installButton = new Button
@@ -1019,9 +1484,7 @@ internal sealed class StatusSettingsForm : Form
             if (p.TotalBytes > 0)
             {
                 var percent = (int)(p.BytesReceived * 100 / p.TotalBytes);
-                var receivedMb = (p.BytesReceived / (1024.0 * 1024.0)).ToString("F2");
-                var totalMb = (p.TotalBytes / (1024.0 * 1024.0)).ToString("F2");
-                ShowHint($"正在下载更新… {percent}%（{receivedMb} / {totalMb} MB）");
+                ShowHint($"正在下载更新… {percent}%");
             }
             else
             {
@@ -1051,7 +1514,7 @@ internal sealed class StatusSettingsForm : Form
                 UseShellExecute = true,
                 Verb = "runas",
             });
-            Close();
+            ExitApplication();
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {

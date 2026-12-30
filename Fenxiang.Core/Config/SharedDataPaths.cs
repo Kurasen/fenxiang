@@ -44,6 +44,9 @@ public static class SharedDataPaths
     /// <summary>Service-mode diagnostics log.</summary>
     public const string ServiceLogFileName = "service.log";
 
+    /// <summary>Persisted communication-sharing PIN-bind trust state.</summary>
+    public const string ModemTrustFileName = "modem_trust.json";
+
     /// <summary>Default shared data directory: <c>%PROGRAMDATA%\Fenxiang</c>.</summary>
     public static string DefaultProgramDataDir()
         => Path.Combine(
@@ -79,6 +82,10 @@ public static class SharedDataPaths
     /// <summary>Full path of the shared <c>service.log</c>.</summary>
     public static string ServiceLogPath(string programDataDir)
         => Path.Combine(NormalizeDirectory(programDataDir, nameof(programDataDir)), ServiceLogFileName);
+
+    /// <summary>Full path of the shared <c>modem_trust.json</c>.</summary>
+    public static string ModemTrustPath(string programDataDir)
+        => Path.Combine(NormalizeDirectory(programDataDir, nameof(programDataDir)), ModemTrustFileName);
 
     /// <summary>
     /// Creates the shared root and the <c>auth</c>/<c>keys</c> sub-directories,
@@ -318,6 +325,10 @@ public static class SharedDataPaths
         var authKeyPath = Path.Combine(authDirectory, AuthKeyFileName);
         if (File.Exists(authKeyPath))
             applied &= TryApplyFileRule(authKeyPath, FileSystemRights.Modify, currentUser, users);
+
+        var modemTrustPath = Path.Combine(root, ModemTrustFileName);
+        if (File.Exists(modemTrustPath))
+            applied &= TryApplyFileRule(modemTrustPath, FileSystemRights.Modify, currentUser, users);
 
         return applied;
     }

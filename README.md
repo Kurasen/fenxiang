@@ -2,7 +2,7 @@
 
 > A lightweight, zero-dependency, pure C# / .NET 8 Windows background service for local near-field wireless file transfer.
 
-**Fenxiang** 是一个面向 Windows 10/11（x64）的纯 C# / .NET 8 开源近场文件互传工具，支持**同局域网高速直传（5684 StarRiver 通道）**与**跨网 / 无局域网 BLE + Wi-Fi Direct 自动回退**的双向文件互传。
+**Fenxiang** 是一个面向 Windows 10/11（x64）的纯 C# / .NET 8 开源近场互传工具，支持**同局域网高速直传（5684 StarRiver 通道）**、**跨网 / 无局域网 BLE + Wi-Fi Direct 自动回退**的双向文件互传，以及**通信共享（纯蓝牙触发、有/无路由器双模式整机直连蜂窝网络）**与 **Windows 原生系统托盘快捷菜单**。
 
 ---
 
@@ -21,9 +21,13 @@
   - **同局域网高速通道（UDP/TCP 5684 + DFile）**：同网段自动发现与高速双向传输，支持多文件及 GB 级大文件，不再受 Wi-Fi Direct 约 120 秒会话限制；内置 VPN / TUN / 虚拟机虚拟网卡（如 Clash/Mihomo、Tailscale、WireGuard、Hyper-V、WSL、VMware 等）隔离过滤，避免广播与 IP 污染。
   - **同局域网单广播策略（默认开启，可切换）**：同局域网物理网卡在线时默认暂停重复蓝牙接收广播，手机端只显示单个设备入口并优先走 5684 高速通道；断开局域网或取消勾选后自动恢复蓝牙接收。
   - **跨网 / 无局域网自动回退**：发送时若局域网未发现在线设备，自动回退至 BLE 握手 + Wi-Fi Direct Legacy SoftAP 通道；无局域网时接收端同样自动通过 BLE + SoftAP 接收。
-- **Windows Service 后台常驻与按需设置窗口**：
+- **通信共享（整机直连蜂窝网络）**：
+  - 首次在同局域网完成一次性 6 位连接码（PIN）绑定并保存加密信任状态至 `%PROGRAMDATA%\Fenxiang\modem_trust.json`，后续即使脱离路由器也可通过纯经典蓝牙 RFCOMM 一键开启。
+  - **双模式自适应 P2P 直连（纯内核默认路由，零额外驱动与用户态代理）**：电脑已连接路由器 Wi-Fi 时优先采用 `PC-GO (BR+P2P)`，保留原 Wi-Fi 并存；电脑未连接任何 Wi-Fi（无路由器）或无线网卡不支持无 AP 建群时自动切换 `Phone-GO / PC-GC (BR+P2P-GC)`。断开时自动回滚默认路由、DNS 与 MTU 并清理临时 WLAN 配置，服务启动时也会自动清理异常退出残留的路由与静态 IP。
+  - **低延迟保护**：通信共享连接期间自动启用 `WlanLowLatencyGuard`（开启 `media_streaming_mode` 并暂停 Windows 后台离信道 Wi-Fi 扫描），断开后自动恢复原设置，显著减少 200ms 级延迟毛刺。
+- **Windows Service 后台常驻与原生系统托盘**：
   - 安装为 `FenxiangService`（`LocalSystem`、`Automatic` 开机自启），后台持续监听并默认自动接收全部入站文件批次。
-  - 双击 `fenxiang.exe` 按需打开「Fenxiang 后台服务设置」窗口（支持导入/提取密钥、更改保存位置、修改设备名称、打开接收文件夹、手动选择文件发送、安装/启停后台服务、切换同局域网单广播策略、**一键清理服务日志**），关闭窗口即退出 UI 进程，后台服务保持运行。
+  - 提供精简的 Windows 原生系统托盘右键菜单（`打开主界面` / `通信共享` / `退出`），关闭主窗口即最小化到托盘常驻；打开「Fenxiang 后台服务设置」窗口可导入/提取密钥、更改保存位置、修改设备名称、打开接收文件夹、手动选择文件发送、安装/启停后台服务、切换同局域网单广播策略、管理通信共享绑定与连接、以及一键清理服务日志。
 - **资源管理器右键免 UAC 发送**：
   - 自动静默注册文件右键菜单 **`发送`**，多选文件在 400 ms 去抖窗口内自动合并为单批次，通过仅绑定 `127.0.0.1` 的回环 IPC 与随机令牌投递给后台服务。
 - **Windows 10/11 原生系统通知**：
@@ -82,6 +86,7 @@ dotnet publish Fenxiang.App\Fenxiang.App.csproj -c Release -r win-x64 --self-con
 1. **跨网 / 无局域网回退通道的速率与时长限制**：同局域网下优先走 5684 高速通道，可稳定传输 GB 级大文件；当设备不在同一局域网而回退至 Windows 10/11 标准 WinRT Wi-Fi Direct Legacy SoftAP 时，受系统 SoftAP 速率（约 3–6 MB/s）与对端无账号会话时长限制（约 120 秒）影响，更适合日常文档、照片、视频与中小批次文件（约 350–600 MB 以内），数 GB 级大文件建议在同一局域网下传输。
 2. **局域网高速通道前提**：需电脑与手机处于同一物理局域网且路由器未开启 AP 隔离，系统防火墙允许 UDP/TCP `5684` 通信。
 3. **Windows Defender SmartScreen 提示**：本地自行编译的未签名 `.exe` 在首次运行时可能触发 SmartScreen 提示，属 Windows 对未签名可执行文件的常规保护行为。
+4. **通信共享与手机「个人热点」互斥**：HarmonyOS 在系统层面将通信共享与个人热点互斥，开启通信共享前请先关闭手机个人热点；此外，若本机开启了系统代理（如 Clash/Mihomo），网络切换至蜂窝直连后建议重置代理连接或切换节点以避免旧连接超时。
 
 ---
 
@@ -96,7 +101,7 @@ dotnet publish Fenxiang.App\Fenxiang.App.csproj -c Release -r win-x64 --self-con
   4. 前往 GitHub 仓库的 **Issues → New issue → Bug 反馈** 模板上传这两个日志文件，并注明：Fenxiang 版本（窗口标题或 `fenxiang.exe --version`）、Windows 版本、蓝牙网卡型号、手机型号与系统版本，以及传输场景（同局域网 5684 / 跨网 BLE+Wi-Fi Direct）。
 - **隐私与安全提示**：
   - 上述两个日志仅记录 UTC 时间戳、事件标签与脱敏统计，不包含密钥、热点口令、蓝牙 MAC 原文、文件名或用户路径，可安全公开提交。
-  - **切勿上传** `share.key`、`config.json`、`ipc.json` 或任何私钥/密钥文件。
+  - **切勿上传** `share.key`、`modem_trust.json`、`config.json`、`ipc.json` 或任何私钥/密钥文件。
   - 若发现安全漏洞，请按 [SECURITY.md](SECURITY.md) 通过 GitHub Security Advisories 私密反馈，勿公开提交。
 
 ---
@@ -104,5 +109,6 @@ dotnet publish Fenxiang.App\Fenxiang.App.csproj -c Release -r win-x64 --self-con
 ## 许可证与代码签名
 
 - 除 `Fenxiang.Core/StarRiver/` 外，本项目自研代码采用 [MIT License](LICENSE) 开源。
+- **通信共享模块**（`Fenxiang.Core/Modem/`、`Fenxiang.Radio/Modem/`、`Fenxiang.App/Services/ModemShareEngine.cs`、`Fenxiang.App/UI/ModemBindDialog.cs`）为纯 C# / .NET 8 **独立净室自研实现（MIT License）**，未拷贝或复用任何第三方源码（仅参考 OpenHarmony 公开软总线与设备认证协议规范实现互操作）。
 - `Fenxiang.Core/StarRiver/` 参考自 [SoulLinkIly/HiShare](https://github.com/SoulLinkIly/HiShare)（`Copyright (c) 2026 LCH`），受 [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0/) 约束，**仅限个人与开源非商用**；包含该模块的整体仓库与发布产物须遵守非商用限制，详情见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 代码签名策略与隐私声明见 [SECURITY.md](SECURITY.md)（支持通过 SignPath Foundation 为 GitHub Actions 公开构建产物提供免费开源代码签名）。

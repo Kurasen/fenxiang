@@ -65,6 +65,15 @@ public sealed class ServiceIpcRequest
 
     /// <summary>Optional accept timeout for <c>send</c>.</summary>
     public int? AcceptTimeoutSeconds { get; set; }
+
+    /// <summary>Optional target phone IPv4 address for <c>modem_bind_start</c>.</summary>
+    public string? ModemTargetIp { get; set; }
+
+    /// <summary>Optional target phone SoftBus auth port for <c>modem_bind_start</c>.</summary>
+    public int? ModemTargetPort { get; set; }
+
+    /// <summary>Optional 6-digit PIN code for <c>modem_bind_pin</c>.</summary>
+    public string? ModemPin { get; set; }
 }
 
 /// <summary>One response line produced by the IPC owner.</summary>
@@ -84,6 +93,9 @@ public sealed class ServiceIpcResponse
 
     /// <summary>Discovery result returned by <c>discover</c>.</summary>
     public List<ServiceDiscoveredDevice>? Devices { get; set; }
+
+    /// <summary>Redacted communication-sharing status returned by <c>modem_*</c> commands.</summary>
+    public ModemStatusSnapshot? Modem { get; set; }
 
     /// <summary>Creates a secret-free failure response.</summary>
     public static ServiceIpcResponse Failure(string error)
@@ -122,6 +134,49 @@ public sealed class ServiceStatusSnapshot
 
     /// <summary>Most recent send event, if any.</summary>
     public ServiceSendEvent? LastSendEvent { get; set; }
+
+    /// <summary>Redacted communication-sharing status snapshot.</summary>
+    public ModemStatusSnapshot? Modem { get; set; }
+}
+
+/// <summary>
+/// Redacted communication-sharing status snapshot shared over IPC.
+/// Never carries keys, UDIDs, MAC addresses, SSIDs or passphrases.
+/// </summary>
+public sealed class ModemStatusSnapshot
+{
+    /// <summary>One of <c>idle</c>, <c>binding</c>, <c>awaiting_pin</c>, <c>connecting</c>, <c>connected</c>, <c>disconnecting</c> or <c>error</c>.</summary>
+    public string State { get; set; } = "idle";
+
+    /// <summary>True when a persisted trust record exists.</summary>
+    public bool Bound { get; set; }
+
+    /// <summary>True when the trust record supports router-less Classic BT RFCOMM reconnect.</summary>
+    public bool ReadyForBluetooth { get; set; }
+
+    /// <summary>Friendly peer phone name (no MAC or UDID).</summary>
+    public string PeerDeviceName { get; set; } = string.Empty;
+
+    /// <summary>Active transport mode (<c>BR+P2P</c>, <c>LAN+P2P</c> or empty).</summary>
+    public string TransportMode { get; set; } = string.Empty;
+
+    /// <summary>Peer P2P IPv4 gateway address when connected.</summary>
+    public string PeerP2pIp { get; set; } = string.Empty;
+
+    /// <summary>Comma-separated cellular IPv4 DNS summary when connected.</summary>
+    public string DnsSummary { get; set; } = string.Empty;
+
+    /// <summary>Active MTU value when connected.</summary>
+    public int Mtu { get; set; }
+
+    /// <summary>Session received bytes on the P2P GO adapter.</summary>
+    public long RxBytes { get; set; }
+
+    /// <summary>Session transmitted bytes on the P2P GO adapter.</summary>
+    public long TxBytes { get; set; }
+
+    /// <summary>Short secret-free user-facing message.</summary>
+    public string Message { get; set; } = string.Empty;
 }
 
 /// <summary>Redacted summary of one completed inbound batch.</summary>

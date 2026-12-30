@@ -1,0 +1,808 @@
+// SPDX-License-Identifier: MIT
+// Native WLAN STA client (wlanapi.dll) to join a peer phone's Wi-Fi Direct GO SSID (Phone-GO / PC-GC).
+
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security;
+using System.Text;
+
+namespace Fenxiang.Radio.Modem;
+
+/// <summary>
+/// Physical (non-Wi-Fi Direct) WLAN adapter metadata.
+/// <see cref="ToString"/> deliberately redacts the MAC address.
+/// </summary>
+public sealed record ModemWlanAdapterInfo(
+    Guid InterfaceGuid,
+    int InterfaceIndex,
+    string InterfaceName,
+    string Description,
+    string Mac,
+    bool IsConnected)
+{
+    public override string ToString()
+        => $"ModemWlanAdapterInfo {{ InterfaceName = {InterfaceName}, InterfaceIndex = {InterfaceIndex}, IsConnected = {IsConnected}, mac = redacted }}";
+}
+
+/// <summary>
+/// Active GC connection metadata after joining a phone's Wi-Fi Direct GO SSID.
+/// <see cref="ToString"/> deliberately redacts SSID and MAC.
+/// </summary>
+public sealed record ModemGcInfo(
+    string LocalIpv4,
+    string LocalMac,
+    string GoIpv4,
+    int InterfaceIndex,
+    string InterfaceName,
+    string Ssid,
+    bool UsedStaticIp)
+{
+    public override string ToString()
+        => $"ModemGcInfo {{ LocalIpv4 = {LocalIpv4}, GoIpv4 = {GoIpv4}, InterfaceIndex = {InterfaceIndex}, UsedStaticIp = {UsedStaticIp}, credentials = redacted }}";
+}
+
+/// <summary>
+/// Connects the PC's physical WLAN adapter as a standard WPA2-PSK STA client to a
+/// peer phone's autonomous Wi-Fi Direct GO SSID (<c>DIRECT-*</c>) via a temporary
+/// profile, and cleanly removes only that temporary profile on disconnect.
+/// </summary>
+public sealed class ModemWifiDirectGcClient : IDisposable
+{
+    private const uint WlanClientVersionVista = 2;
+    private const int WlanInterfaceStateConnected = 1;
+    private const int WlanIntfOpcodeCurrentConnection = 7;
+    private const int WlanConnectionModeProfile = 0;
+    private const int Dot11BssTypeInfrastructure = 1;
+    private const int PollIntervalMs = 200;
+    private const int DisconnectWaitMs = 1500;
+    private const int ProcessTimeoutMs = 5000;
+    private const int StaticIpDelayWhenNoDhcpMs = 1500;
+    private const int StaticIpFallbackDelayWhenDhcpMs = 5500;
+
+    private readonly object _sync = new();
+    private Guid _interfaceGuid;
+    private string _interfaceName = string.Empty;
+    private string? _createdProfileName;
+    private bool _staticIpApplied;
+    private bool _disposed;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WlanInterfaceInfo
+    {
+        public Guid InterfaceGuid;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string InterfaceDescription;
+
+        public int State;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WlanInterfaceInfoListHeader
+    {
+        public uint NumberOfItems;
+        public uint Index;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WlanConnectionParameters
+    {
+        public int WlanConnectionMode;
+
+        [MarshalAs(UnmanagedType.LPWStr)]
+        public string? Profile;
+
+        public IntPtr Dot11Ssid;
+        public IntPtr DesiredBssidList;
+        public int Dot11BssType;
+        public uint Flags;
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanOpenHandle(uint dwClientVersion, IntPtr pReserved, out uint pdwNegotiatedVersion, out IntPtr phClientHandle);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanCloseHandle(IntPtr hClientHandle, IntPtr pReserved);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanEnumInterfaces(IntPtr hClientHandle, IntPtr pReserved, out IntPtr ppInterfaceList);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanQueryInterface(
+        IntPtr hClientHandle,
+        ref Guid pInterfaceGuid,
+        int opCode,
+        IntPtr pReserved,
+        out uint pdwDataSize,
+        out IntPtr ppData,
+        out int pWlanOpcodeValueType);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint WlanSetProfile(
+        IntPtr hClientHandle,
+        ref Guid pInterfaceGuid,
+        uint dwFlags,
+        string strProfileXml,
+        string? strAllUserProfileSecurity,
+        [MarshalAs(UnmanagedType.Bool)] bool bOverwrite,
+        IntPtr pReserved,
+        out uint pdwReasonCode);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint WlanConnect(
+        IntPtr hClientHandle,
+        ref Guid pInterfaceGuid,
+        ref WlanConnectionParameters pConnectionParameters,
+        IntPtr pReserved);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanDisconnect(
+        IntPtr hClientHandle,
+        ref Guid pInterfaceGuid,
+        IntPtr pReserved);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint WlanDeleteProfile(
+        IntPtr hClientHandle,
+        ref Guid pInterfaceGuid,
+        string strProfileName,
+        IntPtr pReserved);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll")]
+    private static extern void WlanFreeMemory(IntPtr pMemory);
+
+    /// <summary>Finds the primary physical (non-Wi-Fi Direct) WLAN adapter and its MAC/index.</summary>
+    public static bool TryGetPrimaryWlanAdapter(out ModemWlanAdapterInfo? adapter)
+    {
+        adapter = null;
+        var handle = IntPtr.Zero;
+        var listPtr = IntPtr.Zero;
+        try
+        {
+            if (WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle) != 0 || handle == IntPtr.Zero)
+                return false;
+            if (WlanEnumInterfaces(handle, IntPtr.Zero, out listPtr) != 0 || listPtr == IntPtr.Zero)
+                return false;
+
+            var nics = NetworkInterface.GetAllNetworkInterfaces();
+            var header = Marshal.PtrToStructure<WlanInterfaceInfoListHeader>(listPtr);
+            var itemSize = Marshal.SizeOf<WlanInterfaceInfo>();
+            var baseOffset = Marshal.SizeOf<WlanInterfaceInfoListHeader>();
+
+            for (uint i = 0; i < header.NumberOfItems; i++)
+            {
+                var itemPtr = IntPtr.Add(listPtr, baseOffset + checked((int)(i * (uint)itemSize)));
+                var info = Marshal.PtrToStructure<WlanInterfaceInfo>(itemPtr);
+                if (!string.IsNullOrWhiteSpace(info.InterfaceDescription) &&
+                    info.InterfaceDescription.Contains("Wi-Fi Direct", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var nic = nics.FirstOrDefault(n =>
+                    Guid.TryParse(n.Id, out var nicGuid) && nicGuid == info.InterfaceGuid);
+                if (nic is null)
+                    continue;
+
+                byte[] mac6;
+                try
+                {
+                    mac6 = nic.GetPhysicalAddress().GetAddressBytes();
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (mac6.Length != 6 || (mac6[0] & 1) != 0 || mac6.All(b => b == 0))
+                    continue;
+
+                int ifIndex;
+                try
+                {
+                    ifIndex = nic.GetIPProperties().GetIPv4Properties().Index;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                var macText = string.Join(':', mac6.Select(b => b.ToString("x2", CultureInfo.InvariantCulture)));
+                adapter = new ModemWlanAdapterInfo(
+                    info.InterfaceGuid,
+                    ifIndex,
+                    nic.Name,
+                    info.InterfaceDescription,
+                    macText,
+                    info.State == WlanInterfaceStateConnected);
+                return true;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (listPtr != IntPtr.Zero)
+                WlanFreeMemory(listPtr);
+            if (handle != IntPtr.Zero)
+                _ = WlanCloseHandle(handle, IntPtr.Zero);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Creates a temporary WPA2-PSK profile for <paramref name="ssid"/>, connects the
+    /// physical WLAN adapter to the phone's GO, and waits for a matching subnet IPv4.
+    /// </summary>
+    public async Task<ModemGcInfo> ConnectAsync(
+        string ssid,
+        string passphrase,
+        string expectedGoIpv4,
+        string? suggestedGcIpv4,
+        bool expectDhcp,
+        TimeSpan timeout,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(ssid);
+        ArgumentException.ThrowIfNullOrWhiteSpace(passphrase);
+        if (timeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be positive.");
+        if (!IPAddress.TryParse(expectedGoIpv4, out var goIp) || goIp.AddressFamily != AddressFamily.InterNetwork)
+            throw new ArgumentException("Expected GO IPv4 address is invalid.", nameof(expectedGoIpv4));
+
+        if (!TryGetPrimaryWlanAdapter(out var adapter) || adapter is null)
+            throw new RadioException(RadioFailureReason.WifiDirectFailed, "no_physical_wlan_adapter");
+
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_createdProfileName is not null)
+                throw new InvalidOperationException("The modem Wi-Fi Direct GC client is already connected.");
+        }
+
+        var goBytes = goIp.GetAddressBytes();
+        var profileXml = BuildWpa2ProfileXml(ssid, passphrase);
+        var guid = adapter.InterfaceGuid;
+
+        try
+        {
+            var handle = IntPtr.Zero;
+            try
+            {
+                var openErr = WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle);
+                if (openErr != 0 || handle == IntPtr.Zero)
+                    throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_open_failed:{openErr}", unchecked((int)openErr));
+
+                var setErr = WlanSetProfile(handle, ref guid, 0, profileXml, null, bOverwrite: true, IntPtr.Zero, out var reasonCode);
+                if (setErr != 0)
+                    throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_set_profile_failed:{setErr}:{reasonCode}", unchecked((int)setErr));
+
+                lock (_sync)
+                {
+                    _interfaceGuid = guid;
+                    _interfaceName = adapter.InterfaceName;
+                    _createdProfileName = ssid;
+                    _staticIpApplied = false;
+                }
+
+                var connParams = new WlanConnectionParameters
+                {
+                    WlanConnectionMode = WlanConnectionModeProfile,
+                    Profile = ssid,
+                    Dot11Ssid = IntPtr.Zero,
+                    DesiredBssidList = IntPtr.Zero,
+                    Dot11BssType = Dot11BssTypeInfrastructure,
+                    Flags = 0,
+                };
+
+                var connErr = WlanConnect(handle, ref guid, ref connParams, IntPtr.Zero);
+                if (connErr != 0)
+                    throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_connect_failed:{connErr}", unchecked((int)connErr));
+            }
+            finally
+            {
+                if (handle != IntPtr.Zero)
+                    _ = WlanCloseHandle(handle, IntPtr.Zero);
+            }
+
+            var sw = Stopwatch.StartNew();
+            var l2ConnectedAtMs = -1L;
+            var staticIpAttempted = false;
+            var staticIpApplied = false;
+            var staticIpFailed = false;
+            var requireExactStaticIp = !expectDhcp && IsValidSameSubnetHostIp(suggestedGcIpv4, goBytes);
+            var exactTargetIp = requireExactStaticIp ? IPAddress.Parse(suggestedGcIpv4!.Trim()) : null;
+
+            while (sw.Elapsed < timeout)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                if (IsConnectedToSsid(guid, ssid))
+                {
+                    if (l2ConnectedAtMs < 0)
+                        l2ConnectedAtMs = sw.ElapsedMilliseconds;
+
+                    if (requireExactStaticIp && exactTargetIp is not null && !staticIpFailed)
+                    {
+                        var exactIp = TryFindPreferredExactIpv4(adapter.InterfaceIndex, exactTargetIp);
+                        if (!string.IsNullOrEmpty(exactIp))
+                        {
+                            return new ModemGcInfo(
+                                exactIp,
+                                adapter.Mac,
+                                goIp.ToString(),
+                                adapter.InterfaceIndex,
+                                adapter.InterfaceName,
+                                ssid,
+                                staticIpApplied);
+                        }
+
+                        if (!staticIpAttempted)
+                        {
+                            staticIpAttempted = true;
+                            var staticArgs = string.Format(
+                                CultureInfo.InvariantCulture,
+                                "interface ipv4 set address name=\"{0}\" static {1} 255.255.255.0",
+                                EscapeNetshArg(adapter.InterfaceName),
+                                exactTargetIp);
+                            if (TryRunNetsh(staticArgs))
+                            {
+                                staticIpApplied = true;
+                                lock (_sync)
+                                    _staticIpApplied = true;
+                            }
+                            else
+                            {
+                                staticIpFailed = true;
+                            }
+                        }
+
+                        await Task.Delay(PollIntervalMs, ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    var localIp = TryFindMatchingSubnetIpv4(adapter.InterfaceIndex, goBytes);
+                    if (!string.IsNullOrEmpty(localIp))
+                    {
+                        return new ModemGcInfo(
+                            localIp,
+                            adapter.Mac,
+                            goIp.ToString(),
+                            adapter.InterfaceIndex,
+                            adapter.InterfaceName,
+                            ssid,
+                            staticIpApplied);
+                    }
+
+                    var elapsedSinceL2 = sw.ElapsedMilliseconds - l2ConnectedAtMs;
+                    var staticThresholdMs = expectDhcp ? StaticIpFallbackDelayWhenDhcpMs : StaticIpDelayWhenNoDhcpMs;
+                    if (!staticIpAttempted &&
+                        elapsedSinceL2 >= staticThresholdMs &&
+                        IsValidSameSubnetHostIp(suggestedGcIpv4, goBytes))
+                    {
+                        staticIpAttempted = true;
+                        var staticArgs = string.Format(
+                            CultureInfo.InvariantCulture,
+                            "interface ipv4 set address name=\"{0}\" static {1} 255.255.255.0",
+                            EscapeNetshArg(adapter.InterfaceName),
+                            suggestedGcIpv4!.Trim());
+                        if (TryRunNetsh(staticArgs))
+                        {
+                            staticIpApplied = true;
+                            lock (_sync)
+                                _staticIpApplied = true;
+                        }
+                    }
+                }
+                else
+                {
+                    l2ConnectedAtMs = -1L;
+                }
+
+                await Task.Delay(PollIntervalMs, ct).ConfigureAwait(false);
+            }
+
+            throw new RadioException(RadioFailureReason.Timeout, "gc_connect_timeout");
+        }
+        catch
+        {
+            Disconnect();
+            throw;
+        }
+    }
+
+    /// <summary>Restores DHCP (if static IP was set), disconnects, and deletes only the temporary profile.</summary>
+    public void Disconnect()
+    {
+        Guid guid;
+        string ifName;
+        string? profileName;
+        bool restoreDhcp;
+
+        lock (_sync)
+        {
+            guid = _interfaceGuid;
+            ifName = _interfaceName;
+            profileName = _createdProfileName;
+            restoreDhcp = _staticIpApplied;
+
+            _createdProfileName = null;
+            _staticIpApplied = false;
+        }
+
+        if (restoreDhcp && !string.IsNullOrWhiteSpace(ifName))
+        {
+            var dhcpArgs = string.Format(
+                CultureInfo.InvariantCulture,
+                "interface ipv4 set address name=\"{0}\" source=dhcp",
+                EscapeNetshArg(ifName));
+            _ = TryRunNetsh(dhcpArgs);
+        }
+
+        if (profileName is null || guid == Guid.Empty)
+            return;
+
+        var handle = IntPtr.Zero;
+        try
+        {
+            if (WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle) != 0 || handle == IntPtr.Zero)
+                return;
+
+            _ = WlanDisconnect(handle, ref guid, IntPtr.Zero);
+            var waitSw = Stopwatch.StartNew();
+            while (waitSw.ElapsedMilliseconds < DisconnectWaitMs && IsInterfaceConnected(guid))
+                Thread.Sleep(100);
+            _ = WlanDeleteProfile(handle, ref guid, profileName, IntPtr.Zero);
+        }
+        catch
+        {
+            // Best-effort cleanup.
+        }
+        finally
+        {
+            if (handle != IntPtr.Zero)
+                _ = WlanCloseHandle(handle, IntPtr.Zero);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+        }
+
+        Disconnect();
+    }
+
+    private static string BuildWpa2ProfileXml(string ssid, string passphrase)
+    {
+        var escapedSsid = SecurityElement.Escape(ssid) ?? string.Empty;
+        var escapedKey = SecurityElement.Escape(passphrase) ?? string.Empty;
+        var ssidHex = Convert.ToHexString(Encoding.UTF8.GetBytes(ssid));
+        return $"""
+            <?xml version="1.0"?>
+            <WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
+              <name>{escapedSsid}</name>
+              <SSIDConfig>
+                <SSID>
+                  <hex>{ssidHex}</hex>
+                  <name>{escapedSsid}</name>
+                </SSID>
+                <nonBroadcast>true</nonBroadcast>
+              </SSIDConfig>
+              <connectionType>ESS</connectionType>
+              <connectionMode>manual</connectionMode>
+              <MSM>
+                <security>
+                  <authEncryption>
+                    <authentication>WPA2PSK</authentication>
+                    <encryption>AES</encryption>
+                    <useOneX>false</useOneX>
+                  </authEncryption>
+                  <sharedKey>
+                    <keyType>passPhrase</keyType>
+                    <protected>false</protected>
+                    <keyMaterial>{escapedKey}</keyMaterial>
+                  </sharedKey>
+                </security>
+              </MSM>
+            </WLANProfile>
+            """;
+    }
+
+    private static bool IsConnectedToSsid(Guid targetGuid, string expectedSsid)
+    {
+        var handle = IntPtr.Zero;
+        var dataPtr = IntPtr.Zero;
+        try
+        {
+            if (WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle) != 0 || handle == IntPtr.Zero)
+                return false;
+            if (WlanQueryInterface(
+                    handle,
+                    ref targetGuid,
+                    WlanIntfOpcodeCurrentConnection,
+                    IntPtr.Zero,
+                    out var dataSize,
+                    out dataPtr,
+                    out _) != 0 ||
+                dataPtr == IntPtr.Zero ||
+                dataSize < 556)
+            {
+                return false;
+            }
+
+            var state = Marshal.ReadInt32(dataPtr, 0);
+            if (state != WlanInterfaceStateConnected)
+                return false;
+
+            var profileName = Marshal.PtrToStringUni(IntPtr.Add(dataPtr, 8), 256);
+            var nullIdx = profileName.IndexOf('\0');
+            if (nullIdx >= 0)
+                profileName = profileName[..nullIdx];
+
+            if (string.Equals(profileName, expectedSsid, StringComparison.Ordinal))
+                return true;
+
+            var ssidLen = (uint)Marshal.ReadInt32(dataPtr, 520);
+            if (ssidLen is > 0 and <= 32)
+            {
+                var ssidBytes = new byte[ssidLen];
+                Marshal.Copy(IntPtr.Add(dataPtr, 524), ssidBytes, 0, (int)ssidLen);
+                var connectedSsid = Encoding.UTF8.GetString(ssidBytes);
+                if (string.Equals(connectedSsid, expectedSsid, StringComparison.Ordinal))
+                    return true;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (dataPtr != IntPtr.Zero)
+                WlanFreeMemory(dataPtr);
+            if (handle != IntPtr.Zero)
+                _ = WlanCloseHandle(handle, IntPtr.Zero);
+        }
+
+        return false;
+    }
+
+    private static bool IsInterfaceConnected(Guid targetGuid)
+    {
+        var handle = IntPtr.Zero;
+        var listPtr = IntPtr.Zero;
+        try
+        {
+            if (WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle) != 0 || handle == IntPtr.Zero)
+                return false;
+            if (WlanEnumInterfaces(handle, IntPtr.Zero, out listPtr) != 0 || listPtr == IntPtr.Zero)
+                return false;
+
+            var header = Marshal.PtrToStructure<WlanInterfaceInfoListHeader>(listPtr);
+            var itemSize = Marshal.SizeOf<WlanInterfaceInfo>();
+            var baseOffset = Marshal.SizeOf<WlanInterfaceInfoListHeader>();
+            for (uint i = 0; i < header.NumberOfItems; i++)
+            {
+                var itemPtr = IntPtr.Add(listPtr, baseOffset + checked((int)(i * (uint)itemSize)));
+                var info = Marshal.PtrToStructure<WlanInterfaceInfo>(itemPtr);
+                if (info.InterfaceGuid == targetGuid)
+                    return info.State == WlanInterfaceStateConnected;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (listPtr != IntPtr.Zero)
+                WlanFreeMemory(listPtr);
+            if (handle != IntPtr.Zero)
+                _ = WlanCloseHandle(handle, IntPtr.Zero);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Crash-recovery helper: restores DHCP on the primary physical WLAN adapter ONLY if
+    /// DHCP is disabled and every non-APIPA IPv4 address on it lies inside <c>192.168.49.0/24</c>.
+    /// </summary>
+    public static bool RestoreDhcpIfStuckOnP2pStaticIp()
+    {
+        if (!TryGetPrimaryWlanAdapter(out var adapter) || adapter is null)
+            return false;
+
+        try
+        {
+            var nic = NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => Guid.TryParse(n.Id, out var g) && g == adapter.InterfaceGuid);
+            if (nic is null)
+                return false;
+
+            var props = nic.GetIPProperties();
+            if (props.GetIPv4Properties().IsDhcpEnabled)
+                return false;
+
+            var nonApipa = new List<byte[]>();
+            foreach (var ua in props.UnicastAddresses)
+            {
+                if (ua.Address.AddressFamily != AddressFamily.InterNetwork)
+                    continue;
+                var b = ua.Address.GetAddressBytes();
+                if (b[0] == 169 && b[1] == 254)
+                    continue;
+                nonApipa.Add(b);
+            }
+
+            if (nonApipa.Count == 0 || !nonApipa.All(b => b[0] == 192 && b[1] == 168 && b[2] == 49))
+                return false;
+
+            var dhcpArgs = string.Format(
+                CultureInfo.InvariantCulture,
+                "interface ipv4 set address name=\"{0}\" source=dhcp",
+                EscapeNetshArg(adapter.InterfaceName));
+            return TryRunNetsh(dhcpArgs);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? TryFindPreferredExactIpv4(int ifIndex, IPAddress exactIp)
+    {
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                IPInterfaceProperties props;
+                int curIndex;
+                try
+                {
+                    props = nic.GetIPProperties();
+                    curIndex = props.GetIPv4Properties().Index;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (curIndex != ifIndex)
+                    continue;
+
+                foreach (var ua in props.UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork &&
+                        ua.Address.Equals(exactIp) &&
+                        ua.DuplicateAddressDetectionState == DuplicateAddressDetectionState.Preferred)
+                    {
+                        return ua.Address.ToString();
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Adapter properties may race during static IP transition.
+        }
+
+        return null;
+    }
+
+    private static string? TryFindMatchingSubnetIpv4(int ifIndex, byte[] goBytes)
+    {
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                IPInterfaceProperties props;
+                int curIndex;
+                try
+                {
+                    props = nic.GetIPProperties();
+                    curIndex = props.GetIPv4Properties().Index;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (curIndex != ifIndex)
+                    continue;
+
+                foreach (var ua in props.UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork)
+                        continue;
+
+                    var b = ua.Address.GetAddressBytes();
+                    if (b[0] == 169 && b[1] == 254)
+                        continue;
+
+                    if (b[0] == goBytes[0] && b[1] == goBytes[1] && b[2] == goBytes[2] && b[3] != goBytes[3])
+                        return ua.Address.ToString();
+                }
+            }
+        }
+        catch
+        {
+            // Adapter properties may race during connect.
+        }
+
+        return null;
+    }
+
+    private static bool IsValidSameSubnetHostIp(string? ipText, byte[] goBytes)
+    {
+        if (string.IsNullOrWhiteSpace(ipText) ||
+            !IPAddress.TryParse(ipText.Trim(), out var ip) ||
+            ip.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
+        var b = ip.GetAddressBytes();
+        return b[0] == goBytes[0] &&
+               b[1] == goBytes[1] &&
+               b[2] == goBytes[2] &&
+               b[3] is >= 1 and <= 254 &&
+               b[3] != goBytes[3];
+    }
+
+    private static string EscapeNetshArg(string value)
+        => value.Replace("\"", string.Empty, StringComparison.Ordinal).Trim();
+
+    private static bool TryRunNetsh(string arguments)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "netsh.exe",
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+                return false;
+
+            if (!proc.WaitForExit(ProcessTimeoutMs))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}
