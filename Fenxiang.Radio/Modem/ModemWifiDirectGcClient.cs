@@ -68,6 +68,9 @@ public sealed class ModemWifiDirectGcClient : IDisposable
     private const int PollIntervalMs = 200;
     private const int DisconnectWaitMs = 1500;
     private const int ProcessTimeoutMs = 5000;
+    private const int PostDisconnectSettleMs = 400;
+    private const int PreConnectScanWaitMs = 500;
+    private const int ConnectRetryIntervalMs = 2500;
     private const int StaticIpDelayWhenNoDhcpMs = 1500;
     private const int StaticIpFallbackDelayWhenDhcpMs = 5500;
 
@@ -88,6 +91,15 @@ public sealed class ModemWifiDirectGcClient : IDisposable
         public string InterfaceDescription;
 
         public int State;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Dot11Ssid
+    {
+        public uint SsidLength;
+
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public byte[] Ssid;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -168,6 +180,15 @@ public sealed class ModemWifiDirectGcClient : IDisposable
     private static extern uint WlanDisconnect(
         IntPtr hClientHandle,
         ref Guid pInterfaceGuid,
+        IntPtr pReserved);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanScan(
+        IntPtr hClientHandle,
+        ref Guid pInterfaceGuid,
+        ref Dot11Ssid pDot11Ssid,
+        IntPtr pIeData,
         IntPtr pReserved);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -437,6 +458,8 @@ public sealed class ModemWifiDirectGcClient : IDisposable
                 await Task.Delay(step, ct).ConfigureAwait(false);
             }
 
+            await Task.Delay(PostDisconnectSettleMs, ct).ConfigureAwait(false);
+
             return disconnectedCount;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -531,76 +554,12 @@ public sealed class ModemWifiDirectGcClient : IDisposable
 
         try
         {
-            var handle = IntPtr.Zero;
-            try
-            {
-                var openErr = WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle);
-                if (openErr != 0 || handle == IntPtr.Zero)
-                    throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_open_failed:{openErr}", unchecked((int)openErr));
-
-                var tempConnParams = new WlanConnectionParameters
-                {
-                    WlanConnectionMode = WlanConnectionModeTemporaryProfile,
-                    Profile = tempProfileXml,
-                    Dot11Ssid = IntPtr.Zero,
-                    DesiredBssidList = IntPtr.Zero,
-                    Dot11BssType = Dot11BssTypeInfrastructure,
-                    Flags = 0,
-                };
-
-                var tempConnErr = WlanConnect(handle, ref guid, ref tempConnParams, IntPtr.Zero);
-                usedTemporaryProfile = tempConnErr == 0;
-                if (usedTemporaryProfile)
-                {
-                    lock (_sync)
-                    {
-                        _interfaceGuid = guid;
-                        _interfaceName = adapter.InterfaceName;
-                        _connectedSsid = ssid;
-                        _createdProfileName = null;
-                        _staticIpApplied = false;
-                    }
-                }
-                else
-                {
-                    // Fallback if temporary profile mode is rejected: use a non-hidden profile
-                    // so Windows never leaves a permanent grayed-out hidden entry in the Wi-Fi list.
-                    var fallbackProfileXml = BuildWpa2ProfileXml(ssid, passphrase, nonBroadcast: false);
-                    var setErr = WlanSetProfile(handle, ref guid, 0, fallbackProfileXml, null, bOverwrite: true, IntPtr.Zero, out var reasonCode);
-                    if (setErr != 0)
-                        throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_set_profile_failed:{setErr}:{reasonCode}", unchecked((int)setErr));
-
-                    lock (_sync)
-                    {
-                        _interfaceGuid = guid;
-                        _interfaceName = adapter.InterfaceName;
-                        _connectedSsid = ssid;
-                        _createdProfileName = ssid;
-                        _staticIpApplied = false;
-                    }
-
-                    var connParams = new WlanConnectionParameters
-                    {
-                        WlanConnectionMode = WlanConnectionModeProfile,
-                        Profile = ssid,
-                        Dot11Ssid = IntPtr.Zero,
-                        DesiredBssidList = IntPtr.Zero,
-                        Dot11BssType = Dot11BssTypeInfrastructure,
-                        Flags = 0,
-                    };
-
-                    var connErr = WlanConnect(handle, ref guid, ref connParams, IntPtr.Zero);
-                    if (connErr != 0)
-                        throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_connect_failed:{connErr}", unchecked((int)connErr));
-                }
-            }
-            finally
-            {
-                if (handle != IntPtr.Zero)
-                    _ = WlanCloseHandle(handle, IntPtr.Zero);
-            }
-
             var sw = Stopwatch.StartNew();
+            TryTriggerDirectedScan(guid, ssid);
+            await Task.Delay(PreConnectScanWaitMs, ct).ConfigureAwait(false);
+
+            IssueWlanConnect(guid, adapter.InterfaceName, ssid, passphrase, tempProfileXml, ref usedTemporaryProfile);
+            var lastConnectAttemptMs = sw.ElapsedMilliseconds;
             var l2ConnectedAtMs = -1L;
             var staticIpAttempted = false;
             var staticIpApplied = false;
@@ -694,6 +653,21 @@ public sealed class ModemWifiDirectGcClient : IDisposable
                 else
                 {
                     l2ConnectedAtMs = -1L;
+                    if (sw.ElapsedMilliseconds - lastConnectAttemptMs >= ConnectRetryIntervalMs &&
+                        TryGetInterfaceState(guid) == WlanInterfaceStateDisconnected)
+                    {
+                        TryTriggerDirectedScan(guid, ssid);
+                        await Task.Delay(PreConnectScanWaitMs, ct).ConfigureAwait(false);
+                        try
+                        {
+                            IssueWlanConnect(guid, adapter.InterfaceName, ssid, passphrase, tempProfileXml, ref usedTemporaryProfile);
+                        }
+                        catch
+                        {
+                            // Retry again on the next interval if the timeout budget remains.
+                        }
+                        lastConnectAttemptMs = sw.ElapsedMilliseconds;
+                    }
                 }
 
                 await Task.Delay(PollIntervalMs, ct).ConfigureAwait(false);
@@ -706,6 +680,154 @@ public sealed class ModemWifiDirectGcClient : IDisposable
             Disconnect();
             throw;
         }
+    }
+
+    private void IssueWlanConnect(
+        Guid guid,
+        string interfaceName,
+        string ssid,
+        string passphrase,
+        string tempProfileXml,
+        ref bool usedTemporaryProfile)
+    {
+        var handle = IntPtr.Zero;
+        try
+        {
+            var openErr = WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle);
+            if (openErr != 0 || handle == IntPtr.Zero)
+                throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_open_failed:{openErr}", unchecked((int)openErr));
+
+            var tempConnParams = new WlanConnectionParameters
+            {
+                WlanConnectionMode = WlanConnectionModeTemporaryProfile,
+                Profile = tempProfileXml,
+                Dot11Ssid = IntPtr.Zero,
+                DesiredBssidList = IntPtr.Zero,
+                Dot11BssType = Dot11BssTypeInfrastructure,
+                Flags = 0,
+            };
+
+            var tempConnErr = WlanConnect(handle, ref guid, ref tempConnParams, IntPtr.Zero);
+            usedTemporaryProfile = tempConnErr == 0;
+            if (usedTemporaryProfile)
+            {
+                lock (_sync)
+                {
+                    _interfaceGuid = guid;
+                    _interfaceName = interfaceName;
+                    _connectedSsid = ssid;
+                    _createdProfileName = null;
+                    _staticIpApplied = false;
+                }
+            }
+            else
+            {
+                // Fallback if temporary profile mode is rejected: use a non-hidden profile
+                // so Windows never leaves a permanent grayed-out hidden entry in the Wi-Fi list.
+                var fallbackProfileXml = BuildWpa2ProfileXml(ssid, passphrase, nonBroadcast: false);
+                var setErr = WlanSetProfile(handle, ref guid, 0, fallbackProfileXml, null, bOverwrite: true, IntPtr.Zero, out var reasonCode);
+                if (setErr != 0)
+                    throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_set_profile_failed:{setErr}:{reasonCode}", unchecked((int)setErr));
+
+                lock (_sync)
+                {
+                    _interfaceGuid = guid;
+                    _interfaceName = interfaceName;
+                    _connectedSsid = ssid;
+                    _createdProfileName = ssid;
+                    _staticIpApplied = false;
+                }
+
+                var connParams = new WlanConnectionParameters
+                {
+                    WlanConnectionMode = WlanConnectionModeProfile,
+                    Profile = ssid,
+                    Dot11Ssid = IntPtr.Zero,
+                    DesiredBssidList = IntPtr.Zero,
+                    Dot11BssType = Dot11BssTypeInfrastructure,
+                    Flags = 0,
+                };
+
+                var connErr = WlanConnect(handle, ref guid, ref connParams, IntPtr.Zero);
+                if (connErr != 0)
+                    throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_connect_failed:{connErr}", unchecked((int)connErr));
+            }
+        }
+        finally
+        {
+            if (handle != IntPtr.Zero)
+                _ = WlanCloseHandle(handle, IntPtr.Zero);
+        }
+    }
+
+    private static void TryTriggerDirectedScan(Guid targetGuid, string ssid)
+    {
+        var ssidBytes = Encoding.UTF8.GetBytes(ssid);
+        if (ssidBytes.Length is 0 or > 32)
+            return;
+
+        var padded = new byte[32];
+        Buffer.BlockCopy(ssidBytes, 0, padded, 0, ssidBytes.Length);
+        var dot11Ssid = new Dot11Ssid
+        {
+            SsidLength = (uint)ssidBytes.Length,
+            Ssid = padded,
+        };
+
+        var handle = IntPtr.Zero;
+        try
+        {
+            if (WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle) != 0 || handle == IntPtr.Zero)
+                return;
+            var target = targetGuid;
+            _ = WlanScan(handle, ref target, ref dot11Ssid, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch
+        {
+            // Best-effort directed scan.
+        }
+        finally
+        {
+            if (handle != IntPtr.Zero)
+                _ = WlanCloseHandle(handle, IntPtr.Zero);
+        }
+    }
+
+    private static int TryGetInterfaceState(Guid targetGuid)
+    {
+        var handle = IntPtr.Zero;
+        var listPtr = IntPtr.Zero;
+        try
+        {
+            if (WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle) != 0 || handle == IntPtr.Zero)
+                return -1;
+            if (WlanEnumInterfaces(handle, IntPtr.Zero, out listPtr) != 0 || listPtr == IntPtr.Zero)
+                return -1;
+
+            var header = Marshal.PtrToStructure<WlanInterfaceInfoListHeader>(listPtr);
+            var itemSize = Marshal.SizeOf<WlanInterfaceInfo>();
+            var baseOffset = Marshal.SizeOf<WlanInterfaceInfoListHeader>();
+            for (uint i = 0; i < header.NumberOfItems; i++)
+            {
+                var itemPtr = IntPtr.Add(listPtr, baseOffset + checked((int)(i * (uint)itemSize)));
+                var info = Marshal.PtrToStructure<WlanInterfaceInfo>(itemPtr);
+                if (info.InterfaceGuid == targetGuid)
+                    return info.State;
+            }
+        }
+        catch
+        {
+            return -1;
+        }
+        finally
+        {
+            if (listPtr != IntPtr.Zero)
+                WlanFreeMemory(listPtr);
+            if (handle != IntPtr.Zero)
+                _ = WlanCloseHandle(handle, IntPtr.Zero);
+        }
+
+        return -1;
     }
 
     /// <summary>
