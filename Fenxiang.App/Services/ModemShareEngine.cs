@@ -17,6 +17,14 @@ using Fenxiang.Radio.Modem;
 
 namespace Fenxiang.App.Services;
 
+/// <summary>Summary snapshot emitted once when an active communication-sharing session disconnects.</summary>
+public sealed record ModemSessionSummary(
+    string PeerDeviceName,
+    long RxBytes,
+    long TxBytes,
+    TimeSpan Duration,
+    string? Reason);
+
 /// <summary>
 /// Manages one-time DeviceManager PIN binding, trust persistence, router-less
 /// Classic BT RFCOMM triggering, Wi-Fi Direct GO hosting, the verified
@@ -54,12 +62,18 @@ public sealed class ModemShareEngine : IDisposable
     private string _transportMode = string.Empty;
     private string _localP2pIp = string.Empty;
     private string _peerP2pIp = string.Empty;
+    private string _peerDeviceName = string.Empty;
     private string _dnsSummary = string.Empty;
     private int _mtu;
     private long _baseRxBytes;
     private long _baseTxBytes;
+    private long _lastObservedRxDelta;
+    private long _lastObservedTxDelta;
+    private DateTimeOffset _connectedAtUtc;
     private bool _hasBaselineCounters;
     private string _message = "未连接";
+
+    public event Action<ModemSessionSummary>? SessionDisconnected;
 
     private ActiveBindSession? _bindSession;
     private ActiveModemSession? _activeSession;
@@ -113,6 +127,14 @@ public sealed class ModemShareEngine : IDisposable
         {
             rxDelta = Math.Max(0, curRx - baseRx);
             txDelta = Math.Max(0, curTx - baseTx);
+            lock (_stateLock)
+            {
+                if (string.Equals(_state, "connected", StringComparison.Ordinal))
+                {
+                    _lastObservedRxDelta = Math.Max(_lastObservedRxDelta, rxDelta);
+                    _lastObservedTxDelta = Math.Max(_lastObservedTxDelta, txDelta);
+                }
+            }
         }
 
         return new ModemStatusSnapshot
@@ -623,15 +645,25 @@ public sealed class ModemShareEngine : IDisposable
             var localUuid = ComputeSha256LowerHex("fenxiang-uuid-" + trust.LocalUdid);
             var localNetworkId = ComputeSha256LowerHex("fenxiang-netid-" + trust.LocalUdid);
 
-            var staConnected = ModemWifiDirectGoHost.IsAnyStaConnected();
             ActiveModemSession? session = null;
 
-            if (staConnected)
+            if (trust.IsCompleteForBrConnect)
+            {
+                Trace("modem_connect_mode:br_gc_primary");
+                SetState("connecting", "BR+P2P-GC", string.Empty, string.Empty, 0, "正在通过纯蓝牙请求手机建立直连热点…");
+                session = await TryConnectAsGcViaBrAsync(
+                    trust,
+                    effectiveName,
+                    derivedKey,
+                    localUuid,
+                    localNetworkId,
+                    ct).ConfigureAwait(false);
+            }
+            else if (trust.IsCompleteForLanConnect && ModemWifiDirectGoHost.IsAnyStaConnected())
             {
                 SetState("connecting", string.Empty, string.Empty, string.Empty, 0, "正在启动 Wi-Fi Direct 通道…");
                 ModemWifiDirectGoHost? goHost = new();
                 ModemGoInfo? goInfo = null;
-                var goFailedWithDriverError = false;
                 try
                 {
                     goInfo = await goHost.StartAsync(TimeSpan.FromSeconds(18), ct).ConfigureAwait(false);
@@ -642,7 +674,6 @@ public sealed class ModemShareEngine : IDisposable
                     goHost.Dispose();
                     goHost = null;
                     Trace("modem_go_failed:" + rex.Reason);
-                    goFailedWithDriverError = rex.Reason == RadioFailureReason.WifiDirectFailed;
                 }
                 catch (Exception ex)
                 {
@@ -653,53 +684,19 @@ public sealed class ModemShareEngine : IDisposable
 
                 if (goHost is not null && goInfo is not null)
                 {
-                    if (trust.IsCompleteForBrConnect)
-                    {
-                        SetState("connecting", "BR+P2P", string.Empty, string.Empty, 0, "正在通过纯蓝牙唤醒手机通信共享…");
-                        session = await TryConnectViaTransportAsync(
-                            useBr: true,
-                            goHost,
-                            goInfo,
-                            trust,
-                            effectiveName,
-                            derivedKey,
-                            localUuid,
-                            localNetworkId,
-                            ct).ConfigureAwait(false);
-                    }
-
-                    if (session is null && trust.IsCompleteForLanConnect && !ct.IsCancellationRequested)
-                    {
-                        Trace("modem_fallback_lan");
-                        SetState("connecting", "LAN+P2P", string.Empty, string.Empty, 0, "蓝牙触发失败，正在尝试局域网回退连接…");
-                        session = await TryConnectViaTransportAsync(
-                            useBr: false,
-                            goHost,
-                            goInfo,
-                            trust,
-                            effectiveName,
-                            derivedKey,
-                            localUuid,
-                            localNetworkId,
-                            ct).ConfigureAwait(false);
-                    }
-
-                    if (session is null)
-                    {
-                        goHost.Dispose();
-                    }
-                }
-                else if (goFailedWithDriverError && trust.IsCompleteForBrConnect && !ct.IsCancellationRequested)
-                {
-                    Trace("modem_go_failed_fallback_gc");
-                    SetState("connecting", "BR+P2P-GC", string.Empty, string.Empty, 0, "正在切换为手机热点直连模式…");
-                    session = await TryConnectAsGcViaBrAsync(
+                    SetState("connecting", "LAN+P2P", string.Empty, string.Empty, 0, "正在尝试局域网回退连接…");
+                    session = await TryConnectViaTransportAsync(
+                        useBr: false,
+                        goHost,
+                        goInfo,
                         trust,
                         effectiveName,
                         derivedKey,
                         localUuid,
                         localNetworkId,
                         ct).ConfigureAwait(false);
+                    if (session is null)
+                        goHost.Dispose();
                 }
                 else
                 {
@@ -707,21 +704,9 @@ public sealed class ModemShareEngine : IDisposable
                     return GetSnapshot();
                 }
             }
-            else if (trust.IsCompleteForBrConnect)
-            {
-                Trace("modem_no_sta_use_phone_go");
-                SetState("connecting", "BR+P2P-GC", string.Empty, string.Empty, 0, "正在通过纯蓝牙请求手机建立直连热点…");
-                session = await TryConnectAsGcViaBrAsync(
-                    trust,
-                    effectiveName,
-                    derivedKey,
-                    localUuid,
-                    localNetworkId,
-                    ct).ConfigureAwait(false);
-            }
             else
             {
-                SetState("error", string.Empty, string.Empty, string.Empty, 0, "当前未连接 Wi-Fi 且未保存蓝牙绑定信息，请先在同一局域网重新绑定一次。");
+                SetState("error", string.Empty, string.Empty, string.Empty, 0, "当前未保存蓝牙绑定信息且未连接局域网，请先在同一局域网重新绑定一次。");
                 return GetSnapshot();
             }
 
@@ -770,10 +755,14 @@ public sealed class ModemShareEngine : IDisposable
                 _transportMode = session.TransportMode;
                 _localP2pIp = session.LocalP2pIp;
                 _peerP2pIp = session.PeerP2pIp;
+                _peerDeviceName = trust.PeerDeviceName ?? string.Empty;
                 _dnsSummary = dnsSummary;
                 _mtu = mtu;
                 _baseRxBytes = baseRx;
                 _baseTxBytes = baseTx;
+                _lastObservedRxDelta = 0;
+                _lastObservedTxDelta = 0;
+                _connectedAtUtc = DateTimeOffset.UtcNow;
                 _hasBaselineCounters = hasCounters;
                 _message = "已连接";
             }
@@ -838,6 +827,41 @@ public sealed class ModemShareEngine : IDisposable
             return;
         }
 
+        string peerName;
+        long baseRx;
+        long baseTx;
+        long lastRxDelta;
+        long lastTxDelta;
+        bool hasBaseline;
+        DateTimeOffset connectedAtUtc;
+        lock (_stateLock)
+        {
+            peerName = _peerDeviceName;
+            baseRx = _baseRxBytes;
+            baseTx = _baseTxBytes;
+            lastRxDelta = _lastObservedRxDelta;
+            lastTxDelta = _lastObservedTxDelta;
+            hasBaseline = _hasBaselineCounters;
+            connectedAtUtc = _connectedAtUtc;
+        }
+
+        var finalRx = lastRxDelta;
+        var finalTx = lastTxDelta;
+        if (hasBaseline)
+        {
+            var gotCounters = ModemWifiDirectGoHost.TryGetTrafficCounters(session.LocalP2pIp, out var curRx, out var curTx) ||
+                              ModemWifiDirectGoHost.TryGetTrafficCountersByInterfaceIndex(session.P2pInterfaceIndex, out curRx, out curTx);
+            if (gotCounters)
+            {
+                finalRx = Math.Max(finalRx, Math.Max(0, curRx - baseRx));
+                finalTx = Math.Max(finalTx, Math.Max(0, curTx - baseTx));
+            }
+        }
+
+        var duration = connectedAtUtc != default ? DateTimeOffset.UtcNow - connectedAtUtc : TimeSpan.Zero;
+        if (duration < TimeSpan.Zero)
+            duration = TimeSpan.Zero;
+
         SetState("disconnecting", session.TransportMode, session.PeerP2pIp, _dnsSummary, _mtu, "正在断开通信共享并恢复网络…");
         _routeManager.Rollback();
         await TearDownSessionAsync(session, sendDeactivate: true).ConfigureAwait(false);
@@ -849,10 +873,23 @@ public sealed class ModemShareEngine : IDisposable
             _transportMode = string.Empty;
             _localP2pIp = string.Empty;
             _peerP2pIp = string.Empty;
+            _peerDeviceName = string.Empty;
             _dnsSummary = string.Empty;
             _mtu = 0;
+            _lastObservedRxDelta = 0;
+            _lastObservedTxDelta = 0;
+            _connectedAtUtc = default;
             _hasBaselineCounters = false;
             _message = string.IsNullOrWhiteSpace(reason) ? "已断开通信共享" : reason;
+        }
+
+        try
+        {
+            SessionDisconnected?.Invoke(new ModemSessionSummary(peerName, finalRx, finalTx, duration, reason));
+        }
+        catch
+        {
+            // Notification subscribers must never disrupt disconnect cleanup.
         }
     }
 
@@ -1428,7 +1465,13 @@ public sealed class ModemShareEngine : IDisposable
             }
             Trace($"modem_gc_offer_ok:freq={goOffer.FrequencyMhz},dhcp={goOffer.ExpectDhcp}");
 
-            SetState("connecting", transportLabel, string.Empty, string.Empty, 0, "正在连接手机直连热点…");
+            SetState("connecting", transportLabel, string.Empty, string.Empty, 0, "正在断开当前其他热点并连接手机…");
+            var disconnectedWlanCount = await ModemWifiDirectGcClient.DisconnectActiveWlanAsync(
+                TimeSpan.FromSeconds(3),
+                ct).ConfigureAwait(false);
+            if (disconnectedWlanCount > 0)
+                Trace($"modem_wlan_disconnected_other:count={disconnectedWlanCount}");
+
             ModemGcInfo gcInfo;
             try
             {
@@ -1440,7 +1483,7 @@ public sealed class ModemShareEngine : IDisposable
                     goOffer.ExpectDhcp,
                     TimeSpan.FromSeconds(20),
                     ct).ConfigureAwait(false);
-                Trace($"modem_gc_wifi_connected:ip={gcInfo.LocalIpv4},static={gcInfo.UsedStaticIp}");
+                Trace($"modem_gc_wifi_connected:ip={gcInfo.LocalIpv4},static={gcInfo.UsedStaticIp},tempProfile={gcInfo.UsedTemporaryProfile}");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

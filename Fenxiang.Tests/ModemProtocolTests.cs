@@ -399,6 +399,21 @@ internal sealed class ModemProtocolTests
         Check.Equal(2048L, m.TxBytes, "modem tx");
     }
 
+    [Test]
+    public static void DModemProtocol_FormatTrafficBytes_FormatsAllRanges()
+    {
+        Check.Equal("0 B", DModemProtocol.FormatTrafficBytes(-10), "negative bytes");
+        Check.Equal("0 B", DModemProtocol.FormatTrafficBytes(0), "zero bytes");
+        Check.Equal("512 B", DModemProtocol.FormatTrafficBytes(512), "bytes range");
+        Check.Equal("1023 B", DModemProtocol.FormatTrafficBytes(1023), "bytes upper bound");
+        Check.Equal("1.0 KB", DModemProtocol.FormatTrafficBytes(1024), "KB lower bound");
+        Check.Equal("1.5 KB", DModemProtocol.FormatTrafficBytes(1536), "KB fraction");
+        Check.Equal("1.00 MB", DModemProtocol.FormatTrafficBytes(1024L * 1024), "MB lower bound");
+        Check.Equal("2.50 MB", DModemProtocol.FormatTrafficBytes((long)(2.5 * 1024 * 1024)), "MB fraction");
+        Check.Equal("1.00 GB", DModemProtocol.FormatTrafficBytes(1024L * 1024 * 1024), "GB lower bound");
+        Check.Equal("1.25 GB", DModemProtocol.FormatTrafficBytes((long)(1.25 * 1024 * 1024 * 1024)), "GB fraction");
+    }
+
     private static byte[] AppendNul(byte[] data)
     {
         var dst = new byte[data.Length + 1];

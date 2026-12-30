@@ -436,6 +436,49 @@ public sealed class ModemWifiDirectGoHost : IDisposable
         return false;
     }
 
+    /// <summary>
+    /// Reads IPv4 RX/TX byte counters by interface index without requiring
+    /// <see cref="OperationalStatus.Up"/> so final totals can still be read
+    /// if the peer drops the P2P link before teardown finishes.
+    /// </summary>
+    public static bool TryGetTrafficCountersByInterfaceIndex(int interfaceIndex, out long rxBytes, out long txBytes)
+    {
+        rxBytes = 0;
+        txBytes = 0;
+        if (interfaceIndex <= 0)
+            return false;
+
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                int curIndex;
+                try
+                {
+                    curIndex = nic.GetIPProperties().GetIPv4Properties().Index;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (curIndex != interfaceIndex)
+                    continue;
+
+                var stats = nic.GetIPv4Statistics();
+                rxBytes = stats.BytesReceived;
+                txBytes = stats.BytesSent;
+                return true;
+            }
+        }
+        catch
+        {
+            // Adapter may disappear during teardown.
+        }
+
+        return false;
+    }
+
     /// <summary>Stops the autonomous GO advertisement idempotently.</summary>
     public void Stop()
     {

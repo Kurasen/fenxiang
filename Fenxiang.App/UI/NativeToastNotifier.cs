@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
+using System.Threading;
 using Microsoft.Win32;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
@@ -48,6 +49,7 @@ internal static class NativeToastNotifier
 
             key.SetValue("DisplayName", AppDisplayName, RegistryValueKind.String);
             key.SetValue("IconBackgroundColor", "FF1F1F1F", RegistryValueKind.String);
+            key.SetValue("ShowInSettings", 1, RegistryValueKind.DWord);
             if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
             {
                 key.SetValue("IconUri", iconPath, RegistryValueKind.String);
@@ -59,7 +61,7 @@ internal static class NativeToastNotifier
         }
     }
 
-    public static bool TryShow(string title, string body, string? openDirectory = null)
+    public static bool TryShow(string title, string body, string? openDirectory = null, bool persistent = false)
     {
         try
         {
@@ -89,15 +91,34 @@ internal static class NativeToastNotifier
             var doc = new XmlDocument();
             doc.LoadXml(xmlText);
 
-            var toast = new ToastNotification(doc)
+            var toast = new ToastNotification(doc);
+            if (!persistent)
             {
-                ExpirationTime = DateTimeOffset.Now.AddMinutes(5),
+                toast.ExpirationTime = DateTimeOffset.Now.AddMinutes(5);
+            }
+
+            using var failedSignal = new ManualResetEventSlim(false);
+            Exception? toastError = null;
+            toast.Failed += (_, args) =>
+            {
+                toastError = args.ErrorCode;
+                failedSignal.Set();
             };
 
             var notifier = ToastNotificationManager.CreateToastNotifier(AppUserModelId);
             notifier.Show(toast);
-            StartupLog.Write("native_toast_ok");
-            AppendToastLog("native_toast_ok");
+
+            if (failedSignal.Wait(250))
+            {
+                var hr = toastError?.HResult ?? 0;
+                var typeName = toastError?.GetType().Name ?? "Unknown";
+                StartupLog.Write($"native_toast_failed:{typeName}:0x{hr:X8}");
+                AppendToastLog($"native_toast_failed:{typeName}:0x{hr:X8}");
+                return false;
+            }
+
+            StartupLog.Write(persistent ? "native_toast_ok:persistent" : "native_toast_ok");
+            AppendToastLog(persistent ? "native_toast_ok:persistent" : "native_toast_ok");
             return true;
         }
         catch (Exception ex)
@@ -192,6 +213,7 @@ internal static class NativeToastNotifier
 
         key.SetValue("DisplayName", AppDisplayName, RegistryValueKind.String);
         key.SetValue("IconBackgroundColor", "FF1F1F1F", RegistryValueKind.String);
+        key.SetValue("ShowInSettings", 1, RegistryValueKind.DWord);
         if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
         {
             key.SetValue("IconUri", iconPath, RegistryValueKind.String);

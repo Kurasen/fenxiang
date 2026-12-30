@@ -1110,9 +1110,19 @@ internal static class Program
         var title = GetOption(args, "--title");
         var body = GetOption(args, "--body");
         var openDir = GetOption(args, "--open");
+        var persistent = args.Any(a => string.Equals(a, "--persistent", StringComparison.Ordinal));
 
         if (string.IsNullOrEmpty(title) && string.IsNullOrEmpty(body))
             return 0;
+
+        if (NativeToastNotifier.TryShow(
+                title,
+                body,
+                string.IsNullOrWhiteSpace(openDir) ? null : openDir,
+                persistent))
+        {
+            return 0;
+        }
 
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
         Application.EnableVisualStyles();

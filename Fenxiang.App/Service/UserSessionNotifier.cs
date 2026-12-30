@@ -39,11 +39,11 @@ internal static class UserSessionNotifier
 
     private static readonly object TaskSchedulerGate = new();
 
-    public static void TryNotify(string title, string body, string? openDirectory = null)
+    public static void TryNotify(string title, string body, string? openDirectory = null, bool persistent = false)
     {
         try
         {
-            _ = Task.Run(() => TryNotifyCore(title, body, openDirectory));
+            _ = Task.Run(() => TryNotifyCore(title, body, openDirectory, persistent));
         }
         catch
         {
@@ -51,7 +51,7 @@ internal static class UserSessionNotifier
         }
     }
 
-    private static void TryNotifyCore(string title, string body, string? openDirectory)
+    private static void TryNotifyCore(string title, string body, string? openDirectory, bool persistent)
     {
         IntPtr userToken = IntPtr.Zero;
         IntPtr launchToken = IntPtr.Zero;
@@ -71,6 +71,11 @@ internal static class UserSessionNotifier
             if (!string.IsNullOrEmpty(openDirectory))
             {
                 notifyArgsBuilder.Append(" --open \"").Append(EscapeArgument(openDirectory)).Append('"');
+            }
+
+            if (persistent)
+            {
+                notifyArgsBuilder.Append(" --persistent");
             }
 
             string notifyArgs = notifyArgsBuilder.ToString();

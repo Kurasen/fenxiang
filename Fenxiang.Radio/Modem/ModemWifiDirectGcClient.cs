@@ -39,10 +39,11 @@ public sealed record ModemGcInfo(
     int InterfaceIndex,
     string InterfaceName,
     string Ssid,
-    bool UsedStaticIp)
+    bool UsedStaticIp,
+    bool UsedTemporaryProfile = true)
 {
     public override string ToString()
-        => $"ModemGcInfo {{ LocalIpv4 = {LocalIpv4}, GoIpv4 = {GoIpv4}, InterfaceIndex = {InterfaceIndex}, UsedStaticIp = {UsedStaticIp}, credentials = redacted }}";
+        => $"ModemGcInfo {{ LocalIpv4 = {LocalIpv4}, GoIpv4 = {GoIpv4}, InterfaceIndex = {InterfaceIndex}, UsedStaticIp = {UsedStaticIp}, UsedTemporaryProfile = {UsedTemporaryProfile}, credentials = redacted }}";
 }
 
 /// <summary>
@@ -55,6 +56,7 @@ public sealed class ModemWifiDirectGcClient : IDisposable
 {
     private const uint WlanClientVersionVista = 2;
     private const int WlanInterfaceStateConnected = 1;
+    private const int WlanInterfaceStateDisconnected = 4;
     private const int WlanIntfOpcodeCurrentConnection = 7;
     private const int WlanConnectionModeProfile = 0;
     private const int WlanConnectionModeTemporaryProfile = 1;
@@ -253,6 +255,115 @@ public sealed class ModemWifiDirectGcClient : IDisposable
     }
 
     /// <summary>
+    /// Disconnects any active (non-disconnected) physical WLAN adapter so switching to
+    /// the phone's Wi-Fi Direct GO does not compete with another Wi-Fi hotspot.
+    /// Returns the number of physical WLAN adapters for which disconnect was issued.
+    /// </summary>
+    public static async Task<int> DisconnectActiveWlanAsync(TimeSpan timeout, CancellationToken ct = default)
+    {
+        if (timeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be positive.");
+
+        var handle = IntPtr.Zero;
+        var disconnectedCount = 0;
+        try
+        {
+            if (WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle) != 0 || handle == IntPtr.Zero)
+                return 0;
+
+            var activeGuids = EnumerateNonDisconnectedPhysicalWlanGuids(handle);
+            if (activeGuids.Count == 0)
+                return 0;
+
+            var targetGuids = new HashSet<Guid>();
+            foreach (var guid in activeGuids)
+            {
+                ct.ThrowIfCancellationRequested();
+                var target = guid;
+                if (WlanDisconnect(handle, ref target, IntPtr.Zero) == 0)
+                {
+                    targetGuids.Add(target);
+                    disconnectedCount++;
+                }
+            }
+
+            if (targetGuids.Count == 0)
+                return disconnectedCount;
+
+            var sw = Stopwatch.StartNew();
+            while (sw.Elapsed < timeout)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                var remaining = EnumerateNonDisconnectedPhysicalWlanGuids(handle);
+                if (!remaining.Any(targetGuids.Contains))
+                    break;
+
+                var left = timeout - sw.Elapsed;
+                if (left <= TimeSpan.Zero)
+                    break;
+
+                var step = left < TimeSpan.FromMilliseconds(100) ? left : TimeSpan.FromMilliseconds(100);
+                await Task.Delay(step, ct).ConfigureAwait(false);
+            }
+
+            return disconnectedCount;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return disconnectedCount;
+        }
+        finally
+        {
+            if (handle != IntPtr.Zero)
+                _ = WlanCloseHandle(handle, IntPtr.Zero);
+        }
+    }
+
+    private static List<Guid> EnumerateNonDisconnectedPhysicalWlanGuids(IntPtr handle)
+    {
+        var result = new List<Guid>();
+        var listPtr = IntPtr.Zero;
+        try
+        {
+            if (WlanEnumInterfaces(handle, IntPtr.Zero, out listPtr) != 0 || listPtr == IntPtr.Zero)
+                return result;
+
+            var header = Marshal.PtrToStructure<WlanInterfaceInfoListHeader>(listPtr);
+            var itemSize = Marshal.SizeOf<WlanInterfaceInfo>();
+            var baseOffset = Marshal.SizeOf<WlanInterfaceInfoListHeader>();
+            for (uint i = 0; i < header.NumberOfItems; i++)
+            {
+                var itemPtr = IntPtr.Add(listPtr, baseOffset + checked((int)(i * (uint)itemSize)));
+                var info = Marshal.PtrToStructure<WlanInterfaceInfo>(itemPtr);
+                if (!string.IsNullOrWhiteSpace(info.InterfaceDescription) &&
+                    info.InterfaceDescription.Contains("Wi-Fi Direct", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (info.State != WlanInterfaceStateDisconnected)
+                    result.Add(info.InterfaceGuid);
+            }
+        }
+        catch
+        {
+            // Best-effort enumeration.
+        }
+        finally
+        {
+            if (listPtr != IntPtr.Zero)
+                WlanFreeMemory(listPtr);
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Connects the physical WLAN adapter to the phone's GO <paramref name="ssid"/> using a
     /// disk-less temporary WPA2-PSK profile (with a persisted non-hidden profile fallback),
     /// and waits for a matching subnet IPv4.
@@ -286,6 +397,7 @@ public sealed class ModemWifiDirectGcClient : IDisposable
         var goBytes = goIp.GetAddressBytes();
         var tempProfileXml = BuildWpa2ProfileXml(ssid, passphrase, nonBroadcast: true);
         var guid = adapter.InterfaceGuid;
+        var usedTemporaryProfile = false;
 
         try
         {
@@ -307,7 +419,8 @@ public sealed class ModemWifiDirectGcClient : IDisposable
                 };
 
                 var tempConnErr = WlanConnect(handle, ref guid, ref tempConnParams, IntPtr.Zero);
-                if (tempConnErr == 0)
+                usedTemporaryProfile = tempConnErr == 0;
+                if (usedTemporaryProfile)
                 {
                     lock (_sync)
                     {
@@ -386,7 +499,8 @@ public sealed class ModemWifiDirectGcClient : IDisposable
                                 adapter.InterfaceIndex,
                                 adapter.InterfaceName,
                                 ssid,
-                                staticIpApplied);
+                                staticIpApplied,
+                                usedTemporaryProfile);
                         }
 
                         if (!staticIpAttempted)
@@ -423,7 +537,8 @@ public sealed class ModemWifiDirectGcClient : IDisposable
                             adapter.InterfaceIndex,
                             adapter.InterfaceName,
                             ssid,
-                            staticIpApplied);
+                            staticIpApplied,
+                            usedTemporaryProfile);
                     }
 
                     var elapsedSinceL2 = sw.ElapsedMilliseconds - l2ConnectedAtMs;

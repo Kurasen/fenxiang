@@ -2,6 +2,7 @@
 // Clean-room implementation of the HarmonyOS dmodem wire protocol verified on hardware.
 
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -35,6 +36,20 @@ public static class DModemProtocol
     public const int DefaultMtu = 1400;
     public const int MinMtu = 1280;
     public const int MaxMtu = 1500;
+
+    /// <summary>Formats a byte count into a human-readable traffic string using B/KB/MB/GB.</summary>
+    public static string FormatTrafficBytes(long bytes)
+    {
+        if (bytes <= 0)
+            return "0 B";
+        if (bytes < 1024)
+            return $"{bytes} B";
+        if (bytes < 1024 * 1024)
+            return string.Format(CultureInfo.InvariantCulture, "{0:F1} KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024 * 1024)
+            return string.Format(CultureInfo.InvariantCulture, "{0:F2} MB", bytes / (1024.0 * 1024.0));
+        return string.Format(CultureInfo.InvariantCulture, "{0:F2} GB", bytes / (1024.0 * 1024.0 * 1024.0));
+    }
 
     private const int CellInfoProtocolOffset = 316;
     private const int CellInfoIfaceOffset = 396;

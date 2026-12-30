@@ -4,6 +4,7 @@ using Fenxiang.App.Services;
 using Fenxiang.App.UI;
 using Fenxiang.Core.Config;
 using Fenxiang.Core.Ipc;
+using Fenxiang.Core.Modem;
 using Fenxiang.Core.StarRiver;
 using Fenxiang.Radio;
 using Fenxiang.Radio.Modem;
@@ -91,6 +92,7 @@ public static class ServiceBackgroundRunner
                     WriteTrace("modem_stale_gc_static_ip_restored");
 
                 _modem = new ModemShareEngine(SharedDataPaths.ModemTrustPath(_dataDir), WriteTrace);
+                _modem.SessionDisconnected += OnModemSessionDisconnected;
 
                 server = new ServiceIpcServer(
                     SharedDataPaths.IpcPath(_dataDir),
@@ -145,6 +147,8 @@ public static class ServiceBackgroundRunner
                     // Best effort during service stop.
                 }
 
+                if (_modem is not null)
+                    _modem.SessionDisconnected -= OnModemSessionDisconnected;
                 try
                 {
                     _modem?.Dispose();
@@ -940,6 +944,14 @@ public static class ServiceBackgroundRunner
                 "Fenxiang — 已自动接收",
                 body,
                 saveDir);
+        }
+
+        private void OnModemSessionDisconnected(ModemSessionSummary summary)
+        {
+            var totalBytes = summary.RxBytes + summary.TxBytes;
+            var body = $"本次使用流量 {DModemProtocol.FormatTrafficBytes(totalBytes)}，下行 {DModemProtocol.FormatTrafficBytes(summary.RxBytes)}，上行 {DModemProtocol.FormatTrafficBytes(summary.TxBytes)}";
+            UserSessionNotifier.TryNotify("通信共享已断开", body, openDirectory: null, persistent: true);
+            WriteTrace($"modem_disconnect_notify:total_kb={totalBytes / 1024}");
         }
 
         private void OnLanReceiveFailed(string stage, string errorType)
