@@ -364,9 +364,28 @@ internal sealed class ModemProtocolTests
         var json = JsonSerializer.Serialize(new ServiceIpcResponse
         {
             Ok = true,
+            ModemDisconnect = new ServiceModemDisconnectEvent
+            {
+                Sequence = 3,
+                RxBytes = 8192,
+                TxBytes = 1024,
+                DurationSeconds = 125,
+                PeerDeviceName = "Mate 80",
+                Reason = "已断开通信共享",
+            },
             Status = new ServiceStatusSnapshot
             {
                 Running = true,
+                ModemDisconnectSequence = 3,
+                LastModemDisconnect = new ServiceModemDisconnectEvent
+                {
+                    Sequence = 3,
+                    RxBytes = 8192,
+                    TxBytes = 1024,
+                    DurationSeconds = 125,
+                    PeerDeviceName = "Mate 80",
+                    Reason = "已断开通信共享",
+                },
                 Modem = new ModemStatusSnapshot
                 {
                     State = "connected",
@@ -397,6 +416,14 @@ internal sealed class ModemProtocolTests
         Check.Equal(1400, m.Mtu, "modem MTU");
         Check.Equal(4096L, m.RxBytes, "modem rx");
         Check.Equal(2048L, m.TxBytes, "modem tx");
+        Check.Equal(3L, decoded.Status.ModemDisconnectSequence, "modem disconnect seq");
+        Check.NotNull(decoded.Status.LastModemDisconnect, "last modem disconnect");
+        Check.Equal(8192L, decoded.Status.LastModemDisconnect!.RxBytes, "last modem disconnect rx");
+        Check.Equal(1024L, decoded.Status.LastModemDisconnect.TxBytes, "last modem disconnect tx");
+        Check.Equal(125L, decoded.Status.LastModemDisconnect.DurationSeconds, "last modem disconnect duration");
+        Check.Equal("Mate 80", decoded.Status.LastModemDisconnect.PeerDeviceName, "last modem disconnect peer");
+        Check.NotNull(decoded.ModemDisconnect, "response modem disconnect");
+        Check.Equal(3L, decoded.ModemDisconnect!.Sequence, "response modem disconnect seq");
     }
 
     [Test]

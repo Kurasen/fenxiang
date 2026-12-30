@@ -57,8 +57,11 @@ public static class ServiceBackgroundRunner
         private bool _sending;
         private long _receivedSequence;
         private long _sendEventSequence;
+        private long _modemDisconnectSequence;
+        private DateTimeOffset _lastTrayClientSeenUtc;
         private ServiceReceivedBatch? _lastReceivedBatch;
         private ServiceSendEvent? _lastSendEvent;
+        private ServiceModemDisconnectEvent? _lastModemDisconnect;
         private string _statusText = "后台服务已启动";
 
         public Runner()
@@ -297,6 +300,7 @@ public static class ServiceBackgroundRunner
             var modemSnapshot = _modem?.GetSnapshot();
             lock (_stateLock)
             {
+                _lastTrayClientSeenUtc = DateTimeOffset.UtcNow;
                 snapshot = new ServiceStatusSnapshot
                 {
                     Running = (_rx is { IsRunning: true })
@@ -311,6 +315,8 @@ public static class ServiceBackgroundRunner
                     SendEventSequence = _sendEventSequence,
                     LastSendEvent = _lastSendEvent,
                     Modem = modemSnapshot,
+                    ModemDisconnectSequence = _modemDisconnectSequence,
+                    LastModemDisconnect = _lastModemDisconnect,
                 };
             }
 
@@ -341,8 +347,22 @@ public static class ServiceBackgroundRunner
             if (modem is null)
                 return ServiceIpcResponse.Failure("modem_unavailable");
 
+            long beforeSeq;
+            lock (_stateLock)
+            {
+                _lastTrayClientSeenUtc = DateTimeOffset.UtcNow;
+                beforeSeq = _modemDisconnectSequence;
+            }
+
             var snapshot = await modem.DisconnectAsync().ConfigureAwait(false);
-            return new ServiceIpcResponse { Ok = true, Modem = snapshot };
+            ServiceModemDisconnectEvent? disconnectEvent = null;
+            lock (_stateLock)
+            {
+                if (_modemDisconnectSequence > beforeSeq)
+                    disconnectEvent = _lastModemDisconnect;
+            }
+
+            return new ServiceIpcResponse { Ok = true, Modem = snapshot, ModemDisconnect = disconnectEvent };
         }
 
         private async Task<ServiceIpcResponse> HandleModemBindStartAsync(ServiceIpcRequest request, CancellationToken ct)
@@ -951,10 +971,37 @@ public static class ServiceBackgroundRunner
 
         private void OnModemSessionDisconnected(ModemSessionSummary summary)
         {
-            var totalBytes = summary.RxBytes + summary.TxBytes;
-            var body = $"本次使用流量 {DModemProtocol.FormatTrafficBytes(totalBytes)}，下行 {DModemProtocol.FormatTrafficBytes(summary.RxBytes)}，上行 {DModemProtocol.FormatTrafficBytes(summary.TxBytes)}";
+            var rxBytes = Math.Max(0, summary.RxBytes);
+            var txBytes = Math.Max(0, summary.TxBytes);
+            var totalBytes = rxBytes + txBytes;
+
+            long seq;
+            bool trayAlive;
+            lock (_stateLock)
+            {
+                seq = ++_modemDisconnectSequence;
+                _lastModemDisconnect = new ServiceModemDisconnectEvent
+                {
+                    Sequence = seq,
+                    RxBytes = rxBytes,
+                    TxBytes = txBytes,
+                    DurationSeconds = (long)Math.Max(0, summary.Duration.TotalSeconds),
+                    PeerDeviceName = summary.PeerDeviceName ?? string.Empty,
+                    Reason = summary.Reason,
+                };
+                trayAlive = _lastTrayClientSeenUtc != default &&
+                            (DateTimeOffset.UtcNow - _lastTrayClientSeenUtc) <= TimeSpan.FromSeconds(10);
+            }
+
+            if (trayAlive)
+            {
+                WriteTrace($"modem_disconnect_notify_ipc:seq={seq},total_kb={totalBytes / 1024}");
+                return;
+            }
+
+            var body = $"本次使用流量 {DModemProtocol.FormatTrafficBytes(totalBytes)}，下行 {DModemProtocol.FormatTrafficBytes(rxBytes)}，上行 {DModemProtocol.FormatTrafficBytes(txBytes)}";
             UserSessionNotifier.TryNotify("通信共享已断开", body, openDirectory: null, persistent: true);
-            WriteTrace($"modem_disconnect_notify:total_kb={totalBytes / 1024}");
+            WriteTrace($"modem_disconnect_notify_fallback:total_kb={totalBytes / 1024}");
         }
 
         private void OnLanReceiveFailed(string stage, string errorType)

@@ -97,6 +97,9 @@ public sealed class ServiceIpcResponse
     /// <summary>Redacted communication-sharing status returned by <c>modem_*</c> commands.</summary>
     public ModemStatusSnapshot? Modem { get; set; }
 
+    /// <summary>Redacted disconnect traffic summary returned immediately by <c>modem_disconnect</c>.</summary>
+    public ServiceModemDisconnectEvent? ModemDisconnect { get; set; }
+
     /// <summary>Creates a secret-free failure response.</summary>
     public static ServiceIpcResponse Failure(string error)
         => new() { Ok = false, Error = error };
@@ -137,6 +140,28 @@ public sealed class ServiceStatusSnapshot
 
     /// <summary>Redacted communication-sharing status snapshot.</summary>
     public ModemStatusSnapshot? Modem { get; set; }
+
+    /// <summary>Monotonic count of communication-sharing disconnect events.</summary>
+    public long ModemDisconnectSequence { get; set; }
+
+    /// <summary>Most recent communication-sharing disconnect summary, if any.</summary>
+    public ServiceModemDisconnectEvent? LastModemDisconnect { get; set; }
+}
+
+/// <summary>Redacted summary of one disconnected communication-sharing session.</summary>
+public sealed class ServiceModemDisconnectEvent
+{
+    public long Sequence { get; set; }
+
+    public long RxBytes { get; set; }
+
+    public long TxBytes { get; set; }
+
+    public long DurationSeconds { get; set; }
+
+    public string PeerDeviceName { get; set; } = string.Empty;
+
+    public string? Reason { get; set; }
 }
 
 /// <summary>

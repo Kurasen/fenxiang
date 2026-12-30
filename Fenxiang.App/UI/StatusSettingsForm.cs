@@ -14,6 +14,7 @@ using Fenxiang.Core.Auth;
 using Fenxiang.Core.Config;
 using Fenxiang.Core.Identity;
 using Fenxiang.Core.Ipc;
+using Fenxiang.Core.Modem;
 using Fenxiang.Core.Startup;
 using Fenxiang.Core.Update;
 
@@ -64,6 +65,7 @@ internal sealed class StatusSettingsForm : Form
 
     private long? _lastReceivedSequence;
     private long? _lastSendEventSequence;
+    private long? _lastModemDisconnectSequence;
 
     public StatusSettingsForm(IReadOnlyList<string>? shellSendPaths = null, bool serviceMode = false, string? startupHint = null)
     {
@@ -831,6 +833,16 @@ internal sealed class StatusSettingsForm : Form
 
                 _lastReceivedSequence = status.ReceivedSequence;
                 _lastSendEventSequence = status.SendEventSequence;
+                if (_lastModemDisconnectSequence is null)
+                {
+                    _lastModemDisconnectSequence = status.ModemDisconnectSequence;
+                }
+                else if (status.ModemDisconnectSequence > _lastModemDisconnectSequence &&
+                         status.LastModemDisconnect is { } modemDisc)
+                {
+                    TryShowModemDisconnectToast(modemDisc, allowInitial: false);
+                }
+
                 if (status.Modem is not null)
                     ApplyModemSnapshot(status.Modem);
             }
@@ -853,7 +865,43 @@ internal sealed class StatusSettingsForm : Form
     }
 
     private ModemShareEngine EnsureLocalModemEngine()
-        => _localModemEngine ??= new ModemShareEngine(SharedDataPaths.ModemTrustPath(_dataDir));
+    {
+        if (_localModemEngine is not null)
+            return _localModemEngine;
+
+        _localModemEngine = new ModemShareEngine(SharedDataPaths.ModemTrustPath(_dataDir));
+        _localModemEngine.SessionDisconnected += summary =>
+        {
+            var rxBytes = Math.Max(0, summary.RxBytes);
+            var txBytes = Math.Max(0, summary.TxBytes);
+            var totalBytes = rxBytes + txBytes;
+            var body = $"本次使用流量 {DModemProtocol.FormatTrafficBytes(totalBytes)}，下行 {DModemProtocol.FormatTrafficBytes(rxBytes)}，上行 {DModemProtocol.FormatTrafficBytes(txBytes)}";
+            _ = Task.Run(() => NativeToastNotifier.TryShow("通信共享已断开", body, openDirectory: null, persistent: true));
+        };
+        return _localModemEngine;
+    }
+
+    private void TryShowModemDisconnectToast(ServiceModemDisconnectEvent? ev, bool allowInitial = false)
+    {
+        if (ev is null || ev.Sequence <= 0)
+            return;
+
+        if (!allowInitial && _lastModemDisconnectSequence is null)
+        {
+            _lastModemDisconnectSequence = ev.Sequence;
+            return;
+        }
+
+        if (_lastModemDisconnectSequence is long prev && ev.Sequence <= prev)
+            return;
+
+        _lastModemDisconnectSequence = ev.Sequence;
+        var rxBytes = Math.Max(0, ev.RxBytes);
+        var txBytes = Math.Max(0, ev.TxBytes);
+        var totalBytes = rxBytes + txBytes;
+        var body = $"本次使用流量 {DModemProtocol.FormatTrafficBytes(totalBytes)}，下行 {DModemProtocol.FormatTrafficBytes(rxBytes)}，上行 {DModemProtocol.FormatTrafficBytes(txBytes)}";
+        _ = Task.Run(() => NativeToastNotifier.TryShow("通信共享已断开", body, openDirectory: null, persistent: true));
+    }
 
     private string LocalDeviceName => string.IsNullOrWhiteSpace(_config.DeviceName)
         ? Environment.MachineName
@@ -1074,6 +1122,8 @@ internal sealed class StatusSettingsForm : Form
                 }
 
                 snap = resp.Modem;
+                if (disconnect && resp.ModemDisconnect is not null)
+                    TryShowModemDisconnectToast(resp.ModemDisconnect, allowInitial: true);
             }
             else
             {

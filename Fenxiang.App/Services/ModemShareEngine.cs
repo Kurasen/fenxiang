@@ -864,6 +864,16 @@ public sealed class ModemShareEngine : IDisposable
 
         SetState("disconnecting", session.TransportMode, session.PeerP2pIp, _dnsSummary, _mtu, "正在断开通信共享并恢复网络…");
         _routeManager.Rollback();
+
+        try
+        {
+            SessionDisconnected?.Invoke(new ModemSessionSummary(peerName, finalRx, finalTx, duration, reason));
+        }
+        catch
+        {
+            // Notification subscribers must never disrupt disconnect cleanup.
+        }
+
         await TearDownSessionAsync(session, sendDeactivate: true).ConfigureAwait(false);
         Trace("modem_disconnected");
 
@@ -881,15 +891,6 @@ public sealed class ModemShareEngine : IDisposable
             _connectedAtUtc = default;
             _hasBaselineCounters = false;
             _message = string.IsNullOrWhiteSpace(reason) ? "已断开通信共享" : reason;
-        }
-
-        try
-        {
-            SessionDisconnected?.Invoke(new ModemSessionSummary(peerName, finalRx, finalTx, duration, reason));
-        }
-        catch
-        {
-            // Notification subscribers must never disrupt disconnect cleanup.
         }
     }
 
@@ -2088,7 +2089,7 @@ public sealed class ModemShareEngine : IDisposable
                 using var offCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(800));
                 await session.ChSignal.SendBytesAsync(DModemProtocol.BuildCellularDataRequest(isActive: false), offCts.Token)
                     .ConfigureAwait(false);
-                await Task.Delay(350).ConfigureAwait(false);
+                await Task.Delay(150).ConfigureAwait(false);
             }
             catch
             {
@@ -2109,7 +2110,7 @@ public sealed class ModemShareEngine : IDisposable
                     9L,
                     0,
                     encDisc));
-                await Task.Delay(150).ConfigureAwait(false);
+                await Task.Delay(100).ConfigureAwait(false);
 
                 var forceJson = SoftBusModemFraming.BuildP2pForceDisconnectV1RequestJson(session.LocalP2pMac);
                 var encForce = SoftBusModemCrypto.EncryptWithKeyIndex(session.DerivedKey, session.AuthSeq, Encoding.UTF8.GetBytes(forceJson));
@@ -2120,7 +2121,7 @@ public sealed class ModemShareEngine : IDisposable
                     10L,
                     0,
                     encForce));
-                await Task.Delay(150).ConfigureAwait(false);
+                await Task.Delay(100).ConfigureAwait(false);
             }
             catch
             {
