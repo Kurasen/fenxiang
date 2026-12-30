@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
+using Fenxiang.Core.Modem;
 
 namespace Fenxiang.Radio.Modem;
 
@@ -89,6 +90,15 @@ public sealed class ModemWifiDirectGcClient : IDisposable
         public int State;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WlanProfileInfo
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string ProfileName;
+
+        public uint Flags;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct WlanInterfaceInfoListHeader
     {
@@ -167,6 +177,25 @@ public sealed class ModemWifiDirectGcClient : IDisposable
         ref Guid pInterfaceGuid,
         string strProfileName,
         IntPtr pReserved);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanGetProfileList(
+        IntPtr hClientHandle,
+        ref Guid pInterfaceGuid,
+        IntPtr pReserved,
+        out IntPtr ppProfileList);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("wlanapi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint WlanGetProfile(
+        IntPtr hClientHandle,
+        ref Guid pInterfaceGuid,
+        string strProfileName,
+        IntPtr pReserved,
+        out IntPtr pstrProfileXml,
+        ref uint pdwFlags,
+        out uint pdwGrantedAccess);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("wlanapi.dll")]
@@ -252,6 +281,107 @@ public sealed class ModemWifiDirectGcClient : IDisposable
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Crash/upgrade cleanup helper: deletes any leftover manual WPA2-PSK/AES
+    /// <c>DIRECT-*</c> WLAN profiles on physical WLAN adapters that are not
+    /// currently connected. Never touches normal user Wi-Fi profiles.
+    /// </summary>
+    public static int CleanupStaleDirectProfiles()
+    {
+        var deleted = 0;
+        var handle = IntPtr.Zero;
+        var ifListPtr = IntPtr.Zero;
+        try
+        {
+            if (WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle) != 0 || handle == IntPtr.Zero)
+                return 0;
+            if (WlanEnumInterfaces(handle, IntPtr.Zero, out ifListPtr) != 0 || ifListPtr == IntPtr.Zero)
+                return 0;
+
+            var ifHeader = Marshal.PtrToStructure<WlanInterfaceInfoListHeader>(ifListPtr);
+            var ifItemSize = Marshal.SizeOf<WlanInterfaceInfo>();
+            var ifBaseOffset = Marshal.SizeOf<WlanInterfaceInfoListHeader>();
+            var profItemSize = Marshal.SizeOf<WlanProfileInfo>();
+            var profBaseOffset = Marshal.SizeOf<WlanInterfaceInfoListHeader>();
+
+            for (uint i = 0; i < ifHeader.NumberOfItems; i++)
+            {
+                var ifPtr = IntPtr.Add(ifListPtr, ifBaseOffset + checked((int)(i * (uint)ifItemSize)));
+                var ifInfo = Marshal.PtrToStructure<WlanInterfaceInfo>(ifPtr);
+                if (!string.IsNullOrWhiteSpace(ifInfo.InterfaceDescription) &&
+                    ifInfo.InterfaceDescription.Contains("Wi-Fi Direct", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var guid = ifInfo.InterfaceGuid;
+                var profListPtr = IntPtr.Zero;
+                try
+                {
+                    if (WlanGetProfileList(handle, ref guid, IntPtr.Zero, out profListPtr) != 0 || profListPtr == IntPtr.Zero)
+                        continue;
+
+                    var profHeader = Marshal.PtrToStructure<WlanInterfaceInfoListHeader>(profListPtr);
+                    for (uint j = 0; j < profHeader.NumberOfItems; j++)
+                    {
+                        var profPtr = IntPtr.Add(profListPtr, profBaseOffset + checked((int)(j * (uint)profItemSize)));
+                        var profInfo = Marshal.PtrToStructure<WlanProfileInfo>(profPtr);
+                        var profName = profInfo.ProfileName;
+                        if (string.IsNullOrWhiteSpace(profName) ||
+                            !profName.StartsWith("DIRECT-", StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+
+                        if (IsConnectedToSsid(guid, profName))
+                            continue;
+
+                        var xmlPtr = IntPtr.Zero;
+                        try
+                        {
+                            uint flags = 0;
+                            if (WlanGetProfile(handle, ref guid, profName, IntPtr.Zero, out xmlPtr, ref flags, out _) != 0 ||
+                                xmlPtr == IntPtr.Zero)
+                            {
+                                continue;
+                            }
+
+                            var xml = Marshal.PtrToStringUni(xmlPtr);
+                            if (DModemProtocol.IsStaleFenxiangDirectProfile(profName, xml) &&
+                                WlanDeleteProfile(handle, ref guid, profName, IntPtr.Zero) == 0)
+                            {
+                                deleted++;
+                            }
+                        }
+                        finally
+                        {
+                            if (xmlPtr != IntPtr.Zero)
+                                WlanFreeMemory(xmlPtr);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (profListPtr != IntPtr.Zero)
+                        WlanFreeMemory(profListPtr);
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup.
+        }
+        finally
+        {
+            if (ifListPtr != IntPtr.Zero)
+                WlanFreeMemory(ifListPtr);
+            if (handle != IntPtr.Zero)
+                _ = WlanCloseHandle(handle, IntPtr.Zero);
+        }
+
+        return deleted;
     }
 
     /// <summary>

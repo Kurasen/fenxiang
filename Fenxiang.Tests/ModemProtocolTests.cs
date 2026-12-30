@@ -414,6 +414,48 @@ internal sealed class ModemProtocolTests
         Check.Equal("1.25 GB", DModemProtocol.FormatTrafficBytes((long)(1.25 * 1024 * 1024 * 1024)), "GB fraction");
     }
 
+    [Test]
+    public static void DModemProtocol_IsStaleFenxiangDirectProfile_MatchesOnlyManualDirectWpa2Profiles()
+    {
+        const string hiddenXml = """
+            <WLANProfile>
+              <SSIDConfig><nonBroadcast>true</nonBroadcast></SSIDConfig>
+              <connectionMode>manual</connectionMode>
+              <MSM><security><authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption></authEncryption></security></MSM>
+            </WLANProfile>
+            """;
+        const string visibleXml = """
+            <WLANProfile>
+              <SSIDConfig><nonBroadcast>false</nonBroadcast></SSIDConfig>
+              <connectionMode>manual</connectionMode>
+              <MSM><security><authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption></authEncryption></security></MSM>
+            </WLANProfile>
+            """;
+        const string autoXml = """
+            <WLANProfile>
+              <connectionMode>auto</connectionMode>
+              <MSM><security><authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption></authEncryption></security></MSM>
+            </WLANProfile>
+            """;
+        const string wpa3Xml = """
+            <WLANProfile>
+              <connectionMode>manual</connectionMode>
+              <MSM><security><authEncryption><authentication>WPA3SAE</authentication><encryption>AES</encryption></authEncryption></security></MSM>
+            </WLANProfile>
+            """;
+
+        Check.True(DModemProtocol.IsStaleFenxiangDirectProfile("DIRECT-ln-Mate 80", hiddenXml), "matches hidden manual WPA2PSK/AES DIRECT-*");
+        Check.True(DModemProtocol.IsStaleFenxiangDirectProfile("DIRECT-qJ-Mate 80", visibleXml), "matches visible manual WPA2PSK/AES DIRECT-*");
+        Check.False(DModemProtocol.IsStaleFenxiangDirectProfile("C", hiddenXml), "rejects non-DIRECT SSID");
+        Check.False(DModemProtocol.IsStaleFenxiangDirectProfile("HUAWEI Mate 80", hiddenXml), "rejects normal hotspot SSID");
+        Check.False(DModemProtocol.IsStaleFenxiangDirectProfile("DIRECT-ln-Mate 80", autoXml), "rejects auto-connect profile");
+        Check.False(DModemProtocol.IsStaleFenxiangDirectProfile("DIRECT-ln-Mate 80", wpa3Xml), "rejects non-WPA2PSK profile");
+        Check.False(DModemProtocol.IsStaleFenxiangDirectProfile(null, hiddenXml), "rejects null name");
+        Check.False(DModemProtocol.IsStaleFenxiangDirectProfile("", hiddenXml), "rejects empty name");
+        Check.False(DModemProtocol.IsStaleFenxiangDirectProfile("DIRECT-ln-Mate 80", null), "rejects null XML");
+        Check.False(DModemProtocol.IsStaleFenxiangDirectProfile("DIRECT-ln-Mate 80", "  "), "rejects blank XML");
+    }
+
     private static byte[] AppendNul(byte[] data)
     {
         var dst = new byte[data.Length + 1];

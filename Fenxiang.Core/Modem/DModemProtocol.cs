@@ -37,6 +37,26 @@ public static class DModemProtocol
     public const int MinMtu = 1280;
     public const int MaxMtu = 1500;
 
+    /// <summary>
+    /// Returns true only when <paramref name="profileName"/> and <paramref name="profileXml"/>
+    /// match a manual WPA2-PSK/AES <c>DIRECT-*</c> profile created by older versions of Fenxiang.
+    /// </summary>
+    public static bool IsStaleFenxiangDirectProfile(string? profileName, string? profileXml)
+    {
+        if (string.IsNullOrWhiteSpace(profileName) ||
+            !profileName.StartsWith("DIRECT-", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(profileXml))
+            return false;
+
+        return profileXml.Contains("<connectionMode>manual</connectionMode>", StringComparison.OrdinalIgnoreCase) &&
+               profileXml.Contains("<authentication>WPA2PSK</authentication>", StringComparison.OrdinalIgnoreCase) &&
+               profileXml.Contains("<encryption>AES</encryption>", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Formats a byte count into a human-readable traffic string using B/KB/MB/GB.</summary>
     public static string FormatTrafficBytes(long bytes)
     {

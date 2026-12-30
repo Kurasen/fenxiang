@@ -90,6 +90,9 @@ public static class ServiceBackgroundRunner
                     WriteTrace("modem_stale_routes_cleaned:" + cleanedRoutes.ToString(CultureInfo.InvariantCulture));
                 if (ModemWifiDirectGcClient.RestoreDhcpIfStuckOnP2pStaticIp())
                     WriteTrace("modem_stale_gc_static_ip_restored");
+                var cleanedProfiles = ModemWifiDirectGcClient.CleanupStaleDirectProfiles();
+                if (cleanedProfiles > 0)
+                    WriteTrace("modem_stale_direct_profiles_cleaned:" + cleanedProfiles.ToString(CultureInfo.InvariantCulture));
 
                 _modem = new ModemShareEngine(SharedDataPaths.ModemTrustPath(_dataDir), WriteTrace);
                 _modem.SessionDisconnected += OnModemSessionDisconnected;
