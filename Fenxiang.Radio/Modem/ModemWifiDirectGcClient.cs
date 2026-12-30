@@ -47,8 +47,9 @@ public sealed record ModemGcInfo(
 
 /// <summary>
 /// Connects the PC's physical WLAN adapter as a standard WPA2-PSK STA client to a
-/// peer phone's autonomous Wi-Fi Direct GO SSID (<c>DIRECT-*</c>) via a temporary
-/// profile, and cleanly removes only that temporary profile on disconnect.
+/// peer phone's autonomous Wi-Fi Direct GO SSID (<c>DIRECT-*</c>), preferring a
+/// disk-less temporary WLAN profile so nothing is persisted to Windows' profile store,
+/// and falling back to a non-hidden profile that is reliably deleted on disconnect.
 /// </summary>
 public sealed class ModemWifiDirectGcClient : IDisposable
 {
@@ -56,6 +57,10 @@ public sealed class ModemWifiDirectGcClient : IDisposable
     private const int WlanInterfaceStateConnected = 1;
     private const int WlanIntfOpcodeCurrentConnection = 7;
     private const int WlanConnectionModeProfile = 0;
+    private const int WlanConnectionModeTemporaryProfile = 1;
+    private const uint ErrorNotFound = 1168;
+    private const int DeleteProfileMaxAttempts = 5;
+    private const int DeleteProfileRetryDelayMs = 200;
     private const int Dot11BssTypeInfrastructure = 1;
     private const int PollIntervalMs = 200;
     private const int DisconnectWaitMs = 1500;
@@ -66,6 +71,7 @@ public sealed class ModemWifiDirectGcClient : IDisposable
     private readonly object _sync = new();
     private Guid _interfaceGuid;
     private string _interfaceName = string.Empty;
+    private string? _connectedSsid;
     private string? _createdProfileName;
     private bool _staticIpApplied;
     private bool _disposed;
@@ -247,8 +253,9 @@ public sealed class ModemWifiDirectGcClient : IDisposable
     }
 
     /// <summary>
-    /// Creates a temporary WPA2-PSK profile for <paramref name="ssid"/>, connects the
-    /// physical WLAN adapter to the phone's GO, and waits for a matching subnet IPv4.
+    /// Connects the physical WLAN adapter to the phone's GO <paramref name="ssid"/> using a
+    /// disk-less temporary WPA2-PSK profile (with a persisted non-hidden profile fallback),
+    /// and waits for a matching subnet IPv4.
     /// </summary>
     public async Task<ModemGcInfo> ConnectAsync(
         string ssid,
@@ -272,12 +279,12 @@ public sealed class ModemWifiDirectGcClient : IDisposable
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_createdProfileName is not null)
+            if (_connectedSsid is not null || _createdProfileName is not null)
                 throw new InvalidOperationException("The modem Wi-Fi Direct GC client is already connected.");
         }
 
         var goBytes = goIp.GetAddressBytes();
-        var profileXml = BuildWpa2ProfileXml(ssid, passphrase);
+        var tempProfileXml = BuildWpa2ProfileXml(ssid, passphrase, nonBroadcast: true);
         var guid = adapter.InterfaceGuid;
 
         try
@@ -289,31 +296,60 @@ public sealed class ModemWifiDirectGcClient : IDisposable
                 if (openErr != 0 || handle == IntPtr.Zero)
                     throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_open_failed:{openErr}", unchecked((int)openErr));
 
-                var setErr = WlanSetProfile(handle, ref guid, 0, profileXml, null, bOverwrite: true, IntPtr.Zero, out var reasonCode);
-                if (setErr != 0)
-                    throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_set_profile_failed:{setErr}:{reasonCode}", unchecked((int)setErr));
-
-                lock (_sync)
+                var tempConnParams = new WlanConnectionParameters
                 {
-                    _interfaceGuid = guid;
-                    _interfaceName = adapter.InterfaceName;
-                    _createdProfileName = ssid;
-                    _staticIpApplied = false;
-                }
-
-                var connParams = new WlanConnectionParameters
-                {
-                    WlanConnectionMode = WlanConnectionModeProfile,
-                    Profile = ssid,
+                    WlanConnectionMode = WlanConnectionModeTemporaryProfile,
+                    Profile = tempProfileXml,
                     Dot11Ssid = IntPtr.Zero,
                     DesiredBssidList = IntPtr.Zero,
                     Dot11BssType = Dot11BssTypeInfrastructure,
                     Flags = 0,
                 };
 
-                var connErr = WlanConnect(handle, ref guid, ref connParams, IntPtr.Zero);
-                if (connErr != 0)
-                    throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_connect_failed:{connErr}", unchecked((int)connErr));
+                var tempConnErr = WlanConnect(handle, ref guid, ref tempConnParams, IntPtr.Zero);
+                if (tempConnErr == 0)
+                {
+                    lock (_sync)
+                    {
+                        _interfaceGuid = guid;
+                        _interfaceName = adapter.InterfaceName;
+                        _connectedSsid = ssid;
+                        _createdProfileName = null;
+                        _staticIpApplied = false;
+                    }
+                }
+                else
+                {
+                    // Fallback if temporary profile mode is rejected: use a non-hidden profile
+                    // so Windows never leaves a permanent grayed-out hidden entry in the Wi-Fi list.
+                    var fallbackProfileXml = BuildWpa2ProfileXml(ssid, passphrase, nonBroadcast: false);
+                    var setErr = WlanSetProfile(handle, ref guid, 0, fallbackProfileXml, null, bOverwrite: true, IntPtr.Zero, out var reasonCode);
+                    if (setErr != 0)
+                        throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_set_profile_failed:{setErr}:{reasonCode}", unchecked((int)setErr));
+
+                    lock (_sync)
+                    {
+                        _interfaceGuid = guid;
+                        _interfaceName = adapter.InterfaceName;
+                        _connectedSsid = ssid;
+                        _createdProfileName = ssid;
+                        _staticIpApplied = false;
+                    }
+
+                    var connParams = new WlanConnectionParameters
+                    {
+                        WlanConnectionMode = WlanConnectionModeProfile,
+                        Profile = ssid,
+                        Dot11Ssid = IntPtr.Zero,
+                        DesiredBssidList = IntPtr.Zero,
+                        Dot11BssType = Dot11BssTypeInfrastructure,
+                        Flags = 0,
+                    };
+
+                    var connErr = WlanConnect(handle, ref guid, ref connParams, IntPtr.Zero);
+                    if (connErr != 0)
+                        throw new RadioException(RadioFailureReason.WifiDirectFailed, $"wlan_connect_failed:{connErr}", unchecked((int)connErr));
+                }
             }
             finally
             {
@@ -427,11 +463,15 @@ public sealed class ModemWifiDirectGcClient : IDisposable
         }
     }
 
-    /// <summary>Restores DHCP (if static IP was set), disconnects, and deletes only the temporary profile.</summary>
+    /// <summary>
+    /// Restores DHCP (if static IP was set), disconnects only if still attached to the
+    /// tracked GO SSID, and deletes any fallback persisted profile with retries.
+    /// </summary>
     public void Disconnect()
     {
         Guid guid;
         string ifName;
+        string? connectedSsid;
         string? profileName;
         bool restoreDhcp;
 
@@ -439,9 +479,11 @@ public sealed class ModemWifiDirectGcClient : IDisposable
         {
             guid = _interfaceGuid;
             ifName = _interfaceName;
+            connectedSsid = _connectedSsid;
             profileName = _createdProfileName;
             restoreDhcp = _staticIpApplied;
 
+            _connectedSsid = null;
             _createdProfileName = null;
             _staticIpApplied = false;
         }
@@ -455,7 +497,7 @@ public sealed class ModemWifiDirectGcClient : IDisposable
             _ = TryRunNetsh(dhcpArgs);
         }
 
-        if (profileName is null || guid == Guid.Empty)
+        if (guid == Guid.Empty || (connectedSsid is null && profileName is null))
             return;
 
         var handle = IntPtr.Zero;
@@ -464,11 +506,25 @@ public sealed class ModemWifiDirectGcClient : IDisposable
             if (WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle) != 0 || handle == IntPtr.Zero)
                 return;
 
-            _ = WlanDisconnect(handle, ref guid, IntPtr.Zero);
-            var waitSw = Stopwatch.StartNew();
-            while (waitSw.ElapsedMilliseconds < DisconnectWaitMs && IsInterfaceConnected(guid))
-                Thread.Sleep(100);
-            _ = WlanDeleteProfile(handle, ref guid, profileName, IntPtr.Zero);
+            if (connectedSsid is not null && IsConnectedToSsid(guid, connectedSsid))
+            {
+                _ = WlanDisconnect(handle, ref guid, IntPtr.Zero);
+                var waitSw = Stopwatch.StartNew();
+                while (waitSw.ElapsedMilliseconds < DisconnectWaitMs && IsConnectedToSsid(guid, connectedSsid))
+                    Thread.Sleep(100);
+            }
+
+            if (profileName is not null)
+            {
+                for (var attempt = 0; attempt < DeleteProfileMaxAttempts; attempt++)
+                {
+                    var delErr = WlanDeleteProfile(handle, ref guid, profileName, IntPtr.Zero);
+                    if (delErr == 0 || delErr == ErrorNotFound)
+                        break;
+                    if (attempt + 1 < DeleteProfileMaxAttempts)
+                        Thread.Sleep(DeleteProfileRetryDelayMs);
+                }
+            }
         }
         catch
         {
@@ -493,11 +549,12 @@ public sealed class ModemWifiDirectGcClient : IDisposable
         Disconnect();
     }
 
-    private static string BuildWpa2ProfileXml(string ssid, string passphrase)
+    private static string BuildWpa2ProfileXml(string ssid, string passphrase, bool nonBroadcast)
     {
         var escapedSsid = SecurityElement.Escape(ssid) ?? string.Empty;
         var escapedKey = SecurityElement.Escape(passphrase) ?? string.Empty;
         var ssidHex = Convert.ToHexString(Encoding.UTF8.GetBytes(ssid));
+        var nonBroadcastText = nonBroadcast ? "true" : "false";
         return $"""
             <?xml version="1.0"?>
             <WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
@@ -507,7 +564,7 @@ public sealed class ModemWifiDirectGcClient : IDisposable
                   <hex>{ssidHex}</hex>
                   <name>{escapedSsid}</name>
                 </SSID>
-                <nonBroadcast>true</nonBroadcast>
+                <nonBroadcast>{nonBroadcastText}</nonBroadcast>
               </SSIDConfig>
               <connectionType>ESS</connectionType>
               <connectionMode>manual</connectionMode>
@@ -581,43 +638,6 @@ public sealed class ModemWifiDirectGcClient : IDisposable
         {
             if (dataPtr != IntPtr.Zero)
                 WlanFreeMemory(dataPtr);
-            if (handle != IntPtr.Zero)
-                _ = WlanCloseHandle(handle, IntPtr.Zero);
-        }
-
-        return false;
-    }
-
-    private static bool IsInterfaceConnected(Guid targetGuid)
-    {
-        var handle = IntPtr.Zero;
-        var listPtr = IntPtr.Zero;
-        try
-        {
-            if (WlanOpenHandle(WlanClientVersionVista, IntPtr.Zero, out _, out handle) != 0 || handle == IntPtr.Zero)
-                return false;
-            if (WlanEnumInterfaces(handle, IntPtr.Zero, out listPtr) != 0 || listPtr == IntPtr.Zero)
-                return false;
-
-            var header = Marshal.PtrToStructure<WlanInterfaceInfoListHeader>(listPtr);
-            var itemSize = Marshal.SizeOf<WlanInterfaceInfo>();
-            var baseOffset = Marshal.SizeOf<WlanInterfaceInfoListHeader>();
-            for (uint i = 0; i < header.NumberOfItems; i++)
-            {
-                var itemPtr = IntPtr.Add(listPtr, baseOffset + checked((int)(i * (uint)itemSize)));
-                var info = Marshal.PtrToStructure<WlanInterfaceInfo>(itemPtr);
-                if (info.InterfaceGuid == targetGuid)
-                    return info.State == WlanInterfaceStateConnected;
-            }
-        }
-        catch
-        {
-            return false;
-        }
-        finally
-        {
-            if (listPtr != IntPtr.Zero)
-                WlanFreeMemory(listPtr);
             if (handle != IntPtr.Zero)
                 _ = WlanCloseHandle(handle, IntPtr.Zero);
         }
