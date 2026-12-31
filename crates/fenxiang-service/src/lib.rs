@@ -1,6 +1,9 @@
 //! Rust rewrite of the Fenxiang Windows service layer and the
 //! share send/receive orchestration engines.
 
+pub mod background_runner;
+pub mod modem_share_engine;
+pub mod p2p_gc_probe;
 pub mod service_installer;
 pub mod share_receive_engine;
 pub mod share_send_engine;
@@ -258,6 +261,7 @@ pub enum ServiceEngineError {
     ObjectDisposed(String),
     Argument(String),
     ArgumentOutOfRange(String),
+    InvalidData(String),
     Io(String),
     FileNotFound(String),
     Unauthorized(String),
@@ -284,6 +288,7 @@ impl ServiceEngineError {
             ServiceEngineError::ObjectDisposed(_) => "ObjectDisposedException",
             ServiceEngineError::Argument(_) => "ArgumentException",
             ServiceEngineError::ArgumentOutOfRange(_) => "ArgumentOutOfRangeException",
+            ServiceEngineError::InvalidData(_) => "InvalidDataException",
             ServiceEngineError::Io(_) => "IOException",
             ServiceEngineError::FileNotFound(_) => "FileNotFoundException",
             ServiceEngineError::Unauthorized(_) => "UnauthorizedAccessException",
@@ -306,6 +311,7 @@ impl ServiceEngineError {
             | ServiceEngineError::ObjectDisposed(m)
             | ServiceEngineError::Argument(m)
             | ServiceEngineError::ArgumentOutOfRange(m)
+            | ServiceEngineError::InvalidData(m)
             | ServiceEngineError::Io(m)
             | ServiceEngineError::FileNotFound(m)
             | ServiceEngineError::Unauthorized(m)

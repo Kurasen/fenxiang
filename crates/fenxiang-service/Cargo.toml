@@ -8,6 +8,10 @@ fenxiang-core = { path = "../fenxiang-core" }
 fenxiang-radio = { path = "../fenxiang-radio" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
 rand = "0.8"
+serde_json = "1"
+sha2 = "0.10"
+aes = "0.8"
+socket2 = "0.6"
 windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",

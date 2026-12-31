@@ -208,9 +208,13 @@ dependencies = [
 name = "fenxiang-service"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "fenxiang-core",
  "fenxiang-radio",
  "rand",
+ "serde_json",
+ "sha2",
+ "socket2",
  "tokio",
  "windows",
 ]
