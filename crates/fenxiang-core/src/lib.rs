@@ -8,6 +8,7 @@ pub mod lan;
 pub mod modem;
 pub mod protocol;
 pub mod startup;
+pub mod starriver;
 pub mod update;
 
 pub fn crate_version() -> &'static str {
