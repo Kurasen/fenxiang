@@ -966,7 +966,11 @@ public sealed class ModemShareEngine : IDisposable
                         {
                             var head = brClient.ReadExact(SoftBusModemFraming.ConnHeadSize);
                             if (!SoftBusModemFraming.TryUnpackConnHeader(head, out var conn))
+                            {
+                                if (!bgCts.IsCancellationRequested)
+                                    Trace("modem_br_closed:bad_head");
                                 break;
+                            }
                             var cPayload = conn.Len == 0 ? Array.Empty<byte>() : brClient.ReadExact((int)conn.Len);
                             if (conn.Module != SoftBusModemFraming.ModuleDeviceAuth)
                                 continue;
@@ -986,9 +990,11 @@ public sealed class ModemShareEngine : IDisposable
                                 HandleVerifyP2pReply(derivedKey, body, verifyP2pTcs);
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
                         // Stream closed during teardown or remote drop.
+                        if (!bgCts.IsCancellationRequested)
+                            Trace("modem_br_closed:" + DescribeBrClose(ex));
                     }
                 }, CancellationToken.None));
 
@@ -1376,18 +1382,31 @@ public sealed class ModemShareEngine : IDisposable
 
             bgTasks.Add(Task.Run(() =>
             {
+                var brRxLogged = 0;
                 try
                 {
                     while (!bgCts.IsCancellationRequested)
                     {
                         var head = brClient.ReadExact(SoftBusModemFraming.ConnHeadSize);
                         if (!SoftBusModemFraming.TryUnpackConnHeader(head, out var conn))
+                        {
+                            if (!bgCts.IsCancellationRequested)
+                                Trace("modem_br_closed:bad_head");
                             break;
+                        }
                         var cPayload = conn.Len == 0 ? Array.Empty<byte>() : brClient.ReadExact((int)conn.Len);
                         if (conn.Module != SoftBusModemFraming.ModuleDeviceAuth)
+                        {
+                            if (Interlocked.Increment(ref brRxLogged) <= 50)
+                                Trace($"modem_br_rx:mod={conn.Module},flag={conn.Flag},len={conn.Len}");
                             continue;
+                        }
                         if (!SoftBusModemFraming.TryUnpackAuthData(cPayload, out var auth, out var bodySpan))
+                        {
+                            if (Interlocked.Increment(ref brRxLogged) <= 50)
+                                Trace($"modem_br_rx_bad_auth:len={conn.Len}");
                             continue;
+                        }
                         var body = bodySpan.ToArray();
 
                         if (auth.DataType == SoftBusModemFraming.DataTypeDeviceId && auth.Module == SoftBusModemFraming.ModuleTrustEngine)
@@ -1397,14 +1416,37 @@ public sealed class ModemShareEngine : IDisposable
                         else if (auth.DataType == SoftBusModemFraming.DataTypeCloseAck)
                             closeAckTcs.TrySetResult(true);
                         else if (auth.Module == SoftBusModemFraming.ModuleP2pLink && body.Length >= 32)
+                        {
+                            var alreadyOffered = goOfferTcs.Task.IsCompleted;
                             HandleP2pGoOfferReply(derivedKey, body, goOfferTcs);
+                            if (alreadyOffered && Interlocked.Increment(ref brRxLogged) <= 50)
+                            {
+                                int? cmd = null;
+                                try
+                                {
+                                    cmd = TryGetJsonInt32(
+                                        DecodeNullTrimmedUtf8(SoftBusModemCrypto.DecryptWithKeyIndex(derivedKey, body, out _)),
+                                        "KEY_COMMAND_TYPE");
+                                }
+                                catch
+                                {
+                                    // Undecodable frame: log framing only.
+                                }
+
+                                Trace($"modem_br_p2p_link_rx:cmd={cmd?.ToString() ?? "na"},alen={auth.Len}");
+                            }
+                        }
                         else if (auth.Module == SoftBusModemFraming.ModuleP2pListen && body.Length >= 32)
                             HandleVerifyP2pReply(derivedKey, body, Volatile.Read(ref verifyP2pTcs));
+                        else if (Interlocked.Increment(ref brRxLogged) <= 50)
+                            Trace($"modem_br_auth_rx:dt=0x{auth.DataType:X8},amod={auth.Module},flag={auth.Flag},alen={auth.Len}");
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
                     // Stream closed during teardown or remote drop.
+                    if (!bgCts.IsCancellationRequested)
+                        Trace("modem_br_closed:" + DescribeBrClose(ex));
                 }
             }, CancellationToken.None));
 
@@ -1520,16 +1562,36 @@ public sealed class ModemShareEngine : IDisposable
                     {
                         try
                         {
+                            var p2pRxLogged = 0;
                             while (!bgCts.IsCancellationRequested)
                             {
-                                var frame = await ReadConnFrameAsync(drainStream, bgCts.Token).ConfigureAwait(false);
+                                var (frame, closeReason) = await ReadConnFrameDetailedAsync(drainStream, bgCts.Token).ConfigureAwait(false);
                                 if (frame is null)
+                                {
+                                    if (!bgCts.IsCancellationRequested)
+                                        Trace($"modem_p2p_auth_closed:{closeReason ?? "unknown"}");
                                     break;
+                                }
+
+                                if (Interlocked.Increment(ref p2pRxLogged) <= 50)
+                                {
+                                    if (frame.Module == SoftBusModemFraming.ModuleDeviceAuth &&
+                                        SoftBusModemFraming.TryUnpackAuthData(frame.Payload, out var rxAuth, out _))
+                                    {
+                                        Trace($"modem_p2p_auth_rx:mod={frame.Module},flag={frame.Flag},len={frame.Payload.Length},dt=0x{rxAuth.DataType:X8},amod={rxAuth.Module},alen={rxAuth.Len}");
+                                    }
+                                    else
+                                    {
+                                        Trace($"modem_p2p_auth_rx:mod={frame.Module},flag={frame.Flag},len={frame.Payload.Length}");
+                                    }
+                                }
                             }
                         }
-                        catch
+                        catch (Exception ex)
                         {
                             // Closed during teardown.
+                            if (!bgCts.IsCancellationRequested)
+                                Trace($"modem_p2p_auth_closed:err:{ex.GetType().Name}");
                         }
                     }, CancellationToken.None));
                     await Task.Delay(250, ct).ConfigureAwait(false);
@@ -1683,6 +1745,18 @@ public sealed class ModemShareEngine : IDisposable
             {
                 cCts.CancelAfter(TimeSpan.FromSeconds(5));
                 await tcp.ConnectAsync(goIp, goPort, cCts.Token).ConfigureAwait(false);
+            }
+
+            try
+            {
+                tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 20);
+                tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 5);
+                tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 4);
+            }
+            catch (SocketException)
+            {
+                // Best-effort keepalive configuration.
             }
 
             stream = tcp.GetStream();
@@ -1880,11 +1954,13 @@ public sealed class ModemShareEngine : IDisposable
         var signalRxTraceCount = 0;
         ModemCellularNetInfo? capturedCellInfo = null;
         Action? remoteStoppedCallback = null;
+        var handshakeCompleted = 0;
 
         void StartTdcReader(TdcChannel ch, string channelName, bool isSignal, bool isManual = false)
         {
             bgTasks.Add(Task.Run(async () =>
             {
+                var postRxCount = 0;
                 while (ch.IsOpen && !bgCt.IsCancellationRequested)
                 {
                     var data = await ch.ReadBytesAsync(bgCt).ConfigureAwait(false);
@@ -1901,6 +1977,13 @@ public sealed class ModemShareEngine : IDisposable
                             }
                         }
                         break;
+                    }
+
+                    if (Volatile.Read(ref handshakeCompleted) != 0 && Interlocked.Increment(ref postRxCount) <= 50)
+                    {
+                        var rxReceiver = data.Length >= 16 ? BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12, 4)) : -1;
+                        var rxUnsol = data.Length >= 24 ? BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(22, 2)) : 0;
+                        Trace($"modem_tdc_rx:{channelName}:len={data.Length},r={rxReceiver},u={rxUnsol}");
                     }
 
                     if (isManual && data.Length > 0)
@@ -2028,6 +2111,7 @@ public sealed class ModemShareEngine : IDisposable
                 return null;
             }
 
+            Volatile.Write(ref handshakeCompleted, 1);
             succeeded = true;
             return new DModemHandshakeResult(
                 chManual,
@@ -2464,6 +2548,56 @@ public sealed class ModemShareEngine : IDisposable
         }
 
         return null;
+    }
+
+    private static string DescribeStreamClose(Exception ex)
+        => ex switch
+        {
+            EndOfStreamException => "eof",
+            OperationCanceledException => "canceled",
+            IOException io when io.InnerException is SocketException se => $"sock:{se.SocketErrorCode}",
+            IOException => "io_err",
+            _ => $"err:{ex.GetType().Name}",
+        };
+
+    private static string DescribeBrClose(Exception ex)
+    {
+        var name = ex.GetType().Name;
+        var m = System.Text.RegularExpressions.Regex.Match(ex.Message ?? string.Empty, @"WSA=(\d+)");
+        return m.Success ? $"{name},wsa={m.Groups[1].Value}" : name;
+    }
+
+    private static async Task<(ConnFrame? Frame, string? CloseReason)> ReadConnFrameDetailedAsync(
+        NetworkStream stream,
+        CancellationToken ct)
+    {
+        var header = new byte[SoftBusModemFraming.ConnHeadSize];
+        try
+        {
+            await stream.ReadExactlyAsync(header, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return (null, DescribeStreamClose(ex));
+        }
+
+        if (!SoftBusModemFraming.TryUnpackConnHeader(header, out var h))
+            return (null, "bad_head");
+
+        var payload = h.Len == 0 ? Array.Empty<byte>() : new byte[h.Len];
+        if (h.Len > 0)
+        {
+            try
+            {
+                await stream.ReadExactlyAsync(payload, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                return (null, DescribeStreamClose(ex));
+            }
+        }
+
+        return (new ConnFrame(h.Module, h.Seq, h.Flag, payload), null);
     }
 
     private static async Task<ConnFrame?> ReadConnFrameWithTimeoutAsync(NetworkStream stream, TimeSpan timeout, CancellationToken ct)
@@ -3011,6 +3145,8 @@ public sealed class ModemShareEngine : IDisposable
         private readonly List<Task> _tasks = [];
         private int _authSeq;
         private byte[]? _lnnKey;
+        private int _acceptLogged;
+        private int _rxLogged;
 
         public InboundSoftBusServer(string localUuid, Action<string> trace)
         {
@@ -3056,6 +3192,8 @@ public sealed class ModemShareEngine : IDisposable
                     break;
                 }
 
+                if (Interlocked.Increment(ref _acceptLogged) <= 30)
+                    _trace($"modem_inbound_accept:port={port}");
                 _tasks.Add(HandleClientAsync(client, port, ct));
             }
         }
@@ -3072,13 +3210,22 @@ public sealed class ModemShareEngine : IDisposable
                     {
                         await stream.ReadExactlyAsync(head, ct).ConfigureAwait(false);
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        if (!ct.IsCancellationRequested)
+                            _trace($"modem_inbound_closed:port={port}:{DescribeStreamClose(ex)}");
                         return;
                     }
 
                     if (!SoftBusModemFraming.TryUnpackConnHeader(head, out var h))
+                    {
+                        if (Interlocked.Increment(ref _rxLogged) <= 50)
+                            _trace($"modem_inbound_bad_head:port={port}");
                         continue;
+                    }
+
+                    if (Interlocked.Increment(ref _rxLogged) <= 50)
+                        _trace($"modem_inbound_rx:port={port},mod={h.Module},flag={h.Flag},len={h.Len}");
 
                     var payload = h.Len == 0 ? Array.Empty<byte>() : new byte[h.Len];
                     if (h.Len > 0)
@@ -3087,8 +3234,10 @@ public sealed class ModemShareEngine : IDisposable
                         {
                             await stream.ReadExactlyAsync(payload, ct).ConfigureAwait(false);
                         }
-                        catch
+                        catch (Exception ex)
                         {
+                            if (!ct.IsCancellationRequested)
+                                _trace($"modem_inbound_closed:port={port}:{DescribeStreamClose(ex)}");
                             return;
                         }
                     }
