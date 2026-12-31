@@ -13,9 +13,34 @@ use crate::web_ui::{self, StartedWebUi, WebBackend};
 const TRAY_ICON_ID: u32 = 1;
 const WM_TRAY_ICON: u32 = 0x8000 + 1; // WM_APP + 1
 const MENU_ID_OPEN: u32 = 1001;
-const MENU_ID_SEND: u32 = 1002;
 const MENU_ID_MODEM: u32 = 1003;
 const MENU_ID_EXIT: u32 = 1004;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModemMenuAction {
+    Disconnect,
+    Connect,
+    Bind,
+}
+
+/// Pure menu-label decision for the tray modem entry.
+fn modem_menu_action(state: &str, bound: bool) -> ModemMenuAction {
+    if state == "connected" || state == "connecting" {
+        ModemMenuAction::Disconnect
+    } else if bound {
+        ModemMenuAction::Connect
+    } else {
+        ModemMenuAction::Bind
+    }
+}
+
+fn modem_menu_label(state: &str, bound: bool) -> &'static str {
+    match modem_menu_action(state, bound) {
+        ModemMenuAction::Disconnect => "断开通信共享",
+        ModemMenuAction::Connect => "开启通信共享",
+        ModemMenuAction::Bind => "通信共享（未绑定）",
+    }
+}
 
 pub fn run_tray(
     shell_send_paths: Option<Vec<String>>,
@@ -56,7 +81,7 @@ mod windows_tray {
         LoadCursorW, LoadIconW, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassW,
         RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu,
         TranslateMessage, CREATESTRUCTW, GWLP_USERDATA, HICON, HMENU, IDC_ARROW, IDI_APPLICATION,
-        IMAGE_ICON, LR_DEFAULTSIZE, MF_SEPARATOR, MF_STRING, MSG, TPM_NONOTIFY, TPM_RETURNCMD,
+        IMAGE_ICON, LR_DEFAULTSIZE, MF_STRING, MSG, TPM_NONOTIFY, TPM_RETURNCMD,
         TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
         WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_NCCREATE, WM_NULL, WM_RBUTTONUP,
         WNDCLASSW, WNDCLASS_STYLES,
@@ -256,27 +281,43 @@ mod windows_tray {
         let _ = dialogs::open_url(&state.settings_url);
     }
 
-    fn spawn_pick_and_send(state: &TrayState) {
-        let backend = state.backend.clone();
-        let runtime = state.runtime.clone();
-        std::thread::spawn(move || {
-            let files = dialogs::pick_files();
-            if files.is_empty() {
-                return;
-            }
-            runtime.spawn(async move {
-                let _ = web_ui::deliver_files(&backend, files).await;
-            });
-        });
-    }
-
     fn handle_command(state: &mut TrayState, hwnd: HWND, command: u32) {
         match command {
             MENU_ID_OPEN => open_settings_url(state),
-            MENU_ID_SEND => spawn_pick_and_send(state),
             MENU_ID_MODEM => {
-                let url = format!("{}#modem", state.settings_url);
-                let _ = dialogs::open_url(&url);
+                let modem = state.backend.modem_status_with_timeout(300);
+                match modem_menu_action(&modem.state, modem.bound) {
+                    ModemMenuAction::Disconnect => {
+                        let backend = state.backend.clone();
+                        state.runtime.spawn(async move {
+                            let body = match web_ui::modem_disconnect(&backend).await {
+                                Ok(status) if !status.message.trim().is_empty() => status.message,
+                                Ok(_) => "已断开通信共享。".to_string(),
+                                Err(error) => format!("断开通信共享失败：{}", error),
+                            };
+                            let _ = crate::toast_notifier::NativeToastNotifier::try_show(
+                                "Fenxiang", &body, None, false,
+                            );
+                        });
+                    }
+                    ModemMenuAction::Connect => {
+                        let backend = state.backend.clone();
+                        state.runtime.spawn(async move {
+                            let body = match web_ui::modem_connect(&backend).await {
+                                Ok(status) if !status.message.trim().is_empty() => status.message,
+                                Ok(_) => "已开启通信共享。".to_string(),
+                                Err(error) => format!("开启通信共享失败：{}", error),
+                            };
+                            let _ = crate::toast_notifier::NativeToastNotifier::try_show(
+                                "Fenxiang", &body, None, false,
+                            );
+                        });
+                    }
+                    ModemMenuAction::Bind => {
+                        let url = format!("{}#modem", state.settings_url);
+                        let _ = dialogs::open_url(&url);
+                    }
+                }
             }
             MENU_ID_EXIT => unsafe {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -290,9 +331,9 @@ mod windows_tray {
             Ok(menu) => HmenuGuard(menu),
             Err(_) => return,
         };
+        let modem_status = state.backend.modem_status_with_timeout(300);
         let open = wide("打开设置");
-        let send = wide("发送文件…");
-        let modem = wide("通信共享");
+        let modem = wide(modem_menu_label(&modem_status.state, modem_status.bound));
         let exit = wide("退出");
         unsafe {
             let _ = AppendMenuW(
@@ -304,16 +345,9 @@ mod windows_tray {
             let _ = AppendMenuW(
                 menu.0,
                 MF_STRING,
-                MENU_ID_SEND as usize,
-                PCWSTR(send.as_ptr()),
-            );
-            let _ = AppendMenuW(
-                menu.0,
-                MF_STRING,
                 MENU_ID_MODEM as usize,
                 PCWSTR(modem.as_ptr()),
             );
-            let _ = AppendMenuW(menu.0, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(
                 menu.0,
                 MF_STRING,
@@ -611,5 +645,39 @@ mod windows_tray {
             drop(Box::from_raw(state_ptr));
         }
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modem_menu_label_disconnects_when_connected_or_connecting() {
+        assert_eq!(modem_menu_label("connected", true), "断开通信共享");
+        assert_eq!(modem_menu_label("connecting", true), "断开通信共享");
+        assert_eq!(modem_menu_label("connected", false), "断开通信共享");
+        assert_eq!(
+            modem_menu_action("connected", true),
+            ModemMenuAction::Disconnect
+        );
+        assert_eq!(
+            modem_menu_action("connecting", true),
+            ModemMenuAction::Disconnect
+        );
+    }
+
+    #[test]
+    fn modem_menu_label_connects_when_bound_but_not_connected() {
+        assert_eq!(modem_menu_label("idle", true), "开启通信共享");
+        assert_eq!(modem_menu_label("error", true), "开启通信共享");
+        assert_eq!(modem_menu_action("idle", true), ModemMenuAction::Connect);
+    }
+
+    #[test]
+    fn modem_menu_label_prompts_bind_when_unbound() {
+        assert_eq!(modem_menu_label("idle", false), "通信共享（未绑定）");
+        assert_eq!(modem_menu_label("", false), "通信共享（未绑定）");
+        assert_eq!(modem_menu_action("idle", false), ModemMenuAction::Bind);
     }
 }

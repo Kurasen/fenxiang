@@ -538,6 +538,38 @@ impl WebBackend {
         }
     }
 
+    /// Best-effort modem status query with a short timeout (used by the tray
+    /// context menu before it pops up).
+    pub fn modem_status_with_timeout(&self, timeout_ms: i32) -> ModemStatusDto {
+        let local_engine = self
+            .inner
+            .local_modem
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned());
+        if let Some(engine) = local_engine {
+            return ModemStatusDto::from(&engine.get_snapshot());
+        }
+        let ipc_path = self.ipc_path();
+        let mut request = ServiceIpcRequest {
+            command: "status".to_string(),
+            ..Default::default()
+        };
+        let Some(response) = ServiceIpcClient::try_send(&ipc_path, &mut request, timeout_ms)
+        else {
+            return ModemStatusDto::default();
+        };
+        if !response.ok {
+            return ModemStatusDto::default();
+        }
+        response
+            .status
+            .as_ref()
+            .and_then(|snapshot| snapshot.modem.as_ref())
+            .map(ModemStatusDto::from)
+            .unwrap_or_default()
+    }
+
     fn query_service_state(&self) -> String {
         if !self.inner.apply_system_changes {
             return "unknown".to_string();
@@ -1256,6 +1288,71 @@ async fn handle_modem_action(backend: &WebBackend, action: &str, body: &[u8]) ->
                 "modem": ModemStatusDto::default(),
             }),
         ),
+    }
+}
+
+pub async fn modem_connect(backend: &WebBackend) -> Result<ModemStatusDto, String> {
+    run_modem_connect_or_disconnect(backend, "connect").await
+}
+
+pub async fn modem_disconnect(backend: &WebBackend) -> Result<ModemStatusDto, String> {
+    run_modem_connect_or_disconnect(backend, "disconnect").await
+}
+
+async fn run_modem_connect_or_disconnect(
+    backend: &WebBackend,
+    action: &str,
+) -> Result<ModemStatusDto, String> {
+    if !backend.inner.apply_system_changes {
+        return Err("system_actions_disabled".to_string());
+    }
+    let (active_dir, snapshot) = backend.active_dir_and_status();
+    if snapshot.is_some() {
+        let command = match action {
+            "connect" => "modem_connect",
+            "disconnect" => "modem_disconnect",
+            _ => return Err("unknown_modem_action".to_string()),
+        };
+        let Some(response) = backend.send_ipc(command, |_| {}, 45000) else {
+            return Err("后台服务未响应通信共享请求。".to_string());
+        };
+        let modem = modem_dto_from_ipc(&response);
+        if response.ok {
+            return Ok(modem);
+        }
+        let message = response
+            .modem
+            .as_ref()
+            .map(|snapshot| snapshot.message.trim().to_string())
+            .filter(|message| !message.is_empty())
+            .or_else(|| response.error.clone())
+            .unwrap_or_else(|| "通信共享操作失败。".to_string());
+        return Err(message);
+    }
+
+    let engine = backend.ensure_local_modem(&active_dir)?;
+    let ct = CancellationToken::new();
+    let outcome = match action {
+        "connect" => {
+            let device_name = backend.local_device_name(&active_dir);
+            LocalSendFuture(Box::pin(engine.connect_async(&device_name, true, &ct))).await
+        }
+        "disconnect" => LocalSendFuture(Box::pin(engine.disconnect_async(None))).await,
+        _ => return Err("unknown_modem_action".to_string()),
+    };
+    match outcome {
+        Ok(snapshot) => {
+            if action == "connect" && snapshot.state != "connected" {
+                let message = snapshot.message.trim();
+                return Err(if message.is_empty() {
+                    format!("通信共享未连接（当前状态：{}）。", snapshot.state)
+                } else {
+                    message.to_string()
+                });
+            }
+            Ok(ModemStatusDto::from(&snapshot))
+        }
+        Err(error) => Err(error.message()),
     }
 }
 
