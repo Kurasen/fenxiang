@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fenxiang-core",
+    "crates/fenxiang-radio",
+    "crates/fenxiang-service",
+    "crates/fenxiang-app",
+]
+
+[profile.release]
+lto = true
+opt-level = "z"
+strip = true
+panic = "abort"
+codegen-units = 1

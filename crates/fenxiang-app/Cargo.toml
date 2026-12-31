@@ -1,0 +1,8 @@
+[package]
+name = "fenxiang-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+fenxiang-radio = { path = "../fenxiang-radio" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
