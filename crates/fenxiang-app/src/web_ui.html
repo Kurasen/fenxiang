@@ -29,9 +29,9 @@ body {
   line-height: 1.45;
 }
 .page {
-  max-width: 560px;
+  max-width: 420px;
   margin: 0 auto;
-  padding: 14px 12px;
+  padding: 12px 10px;
 }
 .top {
   display: flex;
@@ -83,12 +83,12 @@ body {
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
 .dot.err { background: var(--danger); }
-.stack { display: grid; gap: 10px; }
+.stack { display: grid; gap: 8px; }
 .card {
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  padding: 12px 14px;
+  padding: 10px 12px;
   box-shadow: 0 2px 8px rgba(24, 39, 75, .04);
 }
 .card-head {
@@ -137,6 +137,8 @@ body {
   white-space: nowrap;
 }
 .row input[type="text"] { flex: 1; min-width: 0; }
+#deviceNameInput { width: 130px; flex: none; }
+#saveDirInput { flex: 1; min-width: 0; max-width: 220px; }
 input[type="text"], textarea {
   width: 100%;
   border: 1px solid #cfd7e3;
@@ -261,6 +263,33 @@ details.key-details summary {
 details.key-details summary::-webkit-details-marker { display: none; }
 .key-state.ok { color: var(--ok); }
 .key-state.missing { color: var(--warn); }
+details.key-details.inline-key {
+  position: relative;
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+  flex: none;
+}
+details.key-details.inline-key summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+}
+details.key-details.inline-key .key-body {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  width: 300px;
+  max-width: calc(100vw - 48px);
+  margin-top: 0;
+  padding: 8px 10px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(24, 39, 75, .12);
+  z-index: 10;
+}
 .key-toggle {
   color: var(--accent);
   border: 1px solid #dbe4f2;
@@ -276,15 +305,8 @@ details.key-details[open] .key-toggle::before { content: "▾ "; }
 .service-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
   flex-wrap: wrap;
-}
-.service-left, .service-right {
-  display: flex;
-  align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
 }
 .service-label {
   color: var(--muted);
@@ -366,10 +388,32 @@ details.key-details[open] .key-toggle::before { content: "▾ "; }
       </div>
       <div class="mutex-line hidden" id="modemMutexNote">通信共享运行中，断开后可管理文件互传设置</div>
       <div id="shareSettingsForm">
-        <div class="row">
+        <div class="row" style="position: relative;">
           <label class="lbl" for="deviceNameInput">设备名</label>
           <input id="deviceNameInput" type="text" maxlength="24" placeholder="显示给附近设备的名称">
           <button class="secondary small" id="saveSettingsBtn" type="button">保存</button>
+          <details class="key-details inline-key" id="keyDetails">
+            <summary>
+              <span class="key-state missing" id="keyStatusText">密钥未配置</span>
+              <span class="key-toggle">更换</span>
+            </summary>
+            <div class="key-body">
+              <div class="row">
+                <label class="lbl" for="keyPathInput">.key 文件</label>
+                <input id="keyPathInput" type="text" placeholder=".key 文件路径">
+                <button class="secondary small" id="importKeyBtn" type="button">导入</button>
+              </div>
+              <div class="row">
+                <label class="lbl" for="keyContentInput">密钥内容</label>
+                <textarea id="keyContentInput" spellcheck="false" placeholder="或粘贴 [Nearby] 密钥内容"></textarea>
+              </div>
+              <div class="row">
+                <label class="lbl" for="extractKeyInput">目录提取</label>
+                <input id="extractKeyInput" type="text" placeholder="解压目录或安装包路径">
+                <button class="secondary small" id="extractKeyBtn" type="button">提取</button>
+              </div>
+            </div>
+          </details>
         </div>
         <div class="row">
           <label class="lbl" for="saveDirInput">接收目录</label>
@@ -379,47 +423,21 @@ details.key-details[open] .key-toggle::before { content: "▾ "; }
         </div>
         <div class="switches">
           <label class="switch-item"><input class="switch" id="autoStartInput" type="checkbox">开机自启</label>
-          <label class="switch-item"><input class="switch" id="contextMenuInput" type="checkbox">资源管理器右键「发送」</label>
+          <label class="switch-item"><input class="switch" id="contextMenuInput" type="checkbox">右键发送</label>
           <label class="switch-item"><input class="switch" id="singleBroadcastInput" type="checkbox">局域网单广播</label>
         </div>
-        <details class="key-details" id="keyDetails">
-          <summary>
-            <span class="key-state missing" id="keyStatusText">密钥：未配置</span>
-            <span class="key-toggle">导入 / 更换</span>
-          </summary>
-          <div class="key-body">
-            <div class="row">
-              <label class="lbl" for="keyPathInput">.key 文件</label>
-              <input id="keyPathInput" type="text" placeholder=".key 文件路径">
-              <button class="secondary small" id="importKeyBtn" type="button">导入</button>
-            </div>
-            <div class="row">
-              <label class="lbl" for="keyContentInput">密钥内容</label>
-              <textarea id="keyContentInput" spellcheck="false" placeholder="或粘贴 [Nearby] 密钥内容"></textarea>
-            </div>
-            <div class="row">
-              <label class="lbl" for="extractKeyInput">目录提取</label>
-              <input id="extractKeyInput" type="text" placeholder="解压目录或安装包路径">
-              <button class="secondary small" id="extractKeyBtn" type="button">提取</button>
-            </div>
-          </div>
-        </details>
       </div>
     </section>
 
     <section class="card" id="serviceCard">
       <div class="service-bar">
-        <div class="service-left">
-          <span class="service-label">服务 <strong id="serviceValue">-</strong></span>
-          <button class="small" id="serviceInstallBtn" type="button">安装服务</button>
-          <button class="secondary small" id="serviceStartBtn" type="button">启动服务</button>
-          <button class="secondary small" id="serviceStopBtn" type="button">停止服务</button>
-          <button class="danger small" id="serviceUninstallBtn" type="button">卸载</button>
-        </div>
-        <div class="service-right">
-          <button class="secondary small" id="clearLogsBtn" type="button">清理日志</button>
-          <button class="secondary small" id="checkUpdateBtn" type="button">检查更新</button>
-        </div>
+        <span class="service-label">服务 <strong id="serviceValue">-</strong></span>
+        <button class="small" id="serviceInstallBtn" type="button">安装</button>
+        <button class="secondary small" id="serviceStartBtn" type="button">启动</button>
+        <button class="secondary small" id="serviceStopBtn" type="button">停止</button>
+        <button class="danger small" id="serviceUninstallBtn" type="button">卸载</button>
+        <button class="secondary small" id="clearLogsBtn" type="button">清日志</button>
+        <button class="secondary small" id="checkUpdateBtn" type="button">查更新</button>
       </div>
       <div class="update-result" id="updateResult">
         <span id="updateText"></span>
@@ -619,7 +637,7 @@ details.key-details[open] .key-toggle::before { content: "▾ "; }
     }
     var keyText = byId('keyStatusText');
     if (keyText) {
-      keyText.textContent = s.hasKey ? '密钥：已就绪 ✓' : '密钥：未配置';
+      keyText.textContent = s.hasKey ? '密钥 ✓' : '密钥未配置';
       keyText.className = 'key-state ' + (s.hasKey ? 'ok' : 'missing');
     }
   }
