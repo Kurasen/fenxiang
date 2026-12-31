@@ -17,7 +17,7 @@
   --ok: #1e9b62;
   --warn: #c9821a;
   --danger: #c93a3a;
-  --radius: 10px;
+  --radius: 12px;
 }
 * { box-sizing: border-box; }
 body {
@@ -25,41 +25,44 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.5;
+}
+input, textarea, button, label {
+  font-size: 14px;
 }
 .page {
-  max-width: 680px;
+  max-width: 780px;
   margin: 0 auto;
-  padding: 16px 14px;
+  padding: 18px 16px;
 }
 .top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 12px;
+  margin-bottom: 14px;
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 .brand h1 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   letter-spacing: .3px;
   white-space: nowrap;
 }
 .badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
+  padding: 2px 8px;
   border-radius: 999px;
   background: #eaf1ff;
   color: var(--accent-dark);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -67,14 +70,14 @@ body {
 .status {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
   white-space: nowrap;
 }
 .dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: #b9c2cf;
   display: inline-block;
@@ -83,13 +86,24 @@ body {
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
 .dot.err { background: var(--danger); }
-.stack { display: grid; gap: 8px; }
+.main-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  align-items: stretch;
+}
 .card {
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  padding: 10px 12px;
+  padding: 14px 16px;
   box-shadow: 0 2px 8px rgba(24, 39, 75, .04);
+}
+.left-card { min-width: 0; }
+.right-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 .card-head {
   display: flex;
@@ -98,19 +112,19 @@ body {
   gap: 8px;
 }
 .card-title {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
 }
 .head-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 .metric-line {
-  margin-top: 6px;
+  margin-top: 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -118,22 +132,22 @@ body {
 .pin-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 8px;
+  margin-top: 10px;
 }
-.pin-row input { width: 110px; flex: none; }
+.pin-row input { width: 140px; flex: none; }
 .row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 8px;
+  margin-top: 10px;
 }
 .row:first-child { margin-top: 0; }
 .lbl {
   flex: none;
-  width: 52px;
+  width: 64px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 14px;
   white-space: nowrap;
 }
 .row input[type="text"] { flex: 1; min-width: 0; }
@@ -141,49 +155,56 @@ body {
 input[type="text"], textarea {
   width: 100%;
   border: 1px solid #cfd7e3;
-  border-radius: 6px;
-  padding: 4px 8px;
+  border-radius: 7px;
+  padding: 7px 10px;
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text);
   background: #fff;
   outline: none;
   transition: border-color .15s, box-shadow .15s;
 }
-input[type="text"] { height: 28px; }
+input[type="text"] { height: 36px; }
 textarea {
   flex: 1;
   min-width: 0;
-  height: 44px;
+  height: 76px;
   resize: vertical;
   font-family: Consolas, monospace;
-  padding: 5px 8px;
+  padding: 8px 10px;
 }
 input[type="text"]:focus, textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(35, 100, 210, .12);
 }
+.dashed-section {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--line);
+}
+.right-card .bottom-section { margin-top: auto; }
 .switches {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 .switch-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  font-size: 12px;
-  color: var(--muted);
+  padding: 5px 0;
+  font-size: 14px;
+  color: var(--text);
   cursor: pointer;
   white-space: nowrap;
 }
 .switch-item span { flex: 1; min-width: 0; text-align: left; }
 .switch {
   appearance: none;
-  width: 30px;
-  height: 16px;
+  width: 38px;
+  height: 22px;
   border-radius: 999px;
   background: #cdd5e1;
   position: relative;
@@ -198,21 +219,21 @@ input[type="text"]:focus, textarea:focus {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 12px;
-  height: 12px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, .2);
   transition: transform .15s;
 }
 .switch:checked { background: var(--accent); }
-.switch:checked::after { transform: translateX(14px); }
+.switch:checked::after { transform: translateX(16px); }
 button {
   border: 0;
-  border-radius: 6px;
-  padding: 5px 10px;
+  border-radius: 7px;
+  padding: 7px 14px;
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.4;
   cursor: pointer;
   background: var(--accent);
@@ -233,109 +254,77 @@ button.danger:hover { background: #f5d8d8; }
 button.link {
   background: transparent;
   color: var(--muted);
-  padding: 3px 5px;
+  padding: 5px 8px;
   font-weight: 500;
 }
 button.link:hover { background: #eef2f8; color: var(--text); }
-button.small { padding: 4px 8px; }
+button.small { padding: 5px 10px; }
 button:disabled { opacity: .55; cursor: wait; }
 .mutex-line {
+  margin-top: 10px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 14px;
 }
-details.key-details {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
-}
-details.key-details summary {
-  cursor: pointer;
+.key-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  list-style: none;
-  font-size: 12px;
-  color: var(--muted);
 }
-details.key-details summary::-webkit-details-marker { display: none; }
+.key-state { font-size: 14px; white-space: nowrap; }
 .key-state.ok { color: var(--ok); }
 .key-state.missing { color: var(--warn); }
-details.key-details.inline-key {
-  margin-top: 6px;
-  padding-top: 0;
-  border-top: 0;
-  flex: none;
-}
-details.key-details.inline-key summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  width: 100%;
-}
-details.key-details.inline-key .key-body {
-  margin-top: 8px;
-  padding: 8px;
-  background: #f7f9fc;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
+.key-body { margin-top: 10px; }
 .key-body .row {
-  gap: 4px;
-  margin-top: 6px;
+  gap: 8px;
+  margin-top: 10px;
 }
 .key-body .row:first-child { margin-top: 0; }
 .key-body .lbl {
-  width: 46px;
-  font-size: 11px;
+  width: 64px;
+  font-size: 14px;
 }
 .key-body input[type="text"], .key-body textarea {
   min-width: 0;
-  padding: 3px 6px;
-  font-size: 11px;
+  padding: 7px 10px;
+  font-size: 14px;
 }
-.key-body input[type="text"] { height: 26px; }
-.key-body textarea { height: 40px; }
+.key-body input[type="text"] { height: 36px; }
+.key-body textarea { height: 72px; }
 .key-body button.small {
-  padding: 3px 6px;
-  font-size: 11px;
+  padding: 5px 10px;
+  font-size: 14px;
 }
-.key-toggle {
-  color: var(--accent);
-  border: 1px solid #dbe4f2;
-  border-radius: 5px;
-  padding: 1px 6px;
-  background: #f4f7fc;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.key-toggle::before { content: "▸ "; font-size: 10px; }
-details.key-details[open] .key-toggle::before { content: "▾ "; }
-.key-body { margin-top: 8px; }
 .service-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 .service-label {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 14px;
   white-space: nowrap;
 }
 .service-label strong { color: var(--text); font-weight: 500; }
+.service-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
 .update-result {
   display: none;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  margin-top: 8px;
-  padding: 5px 8px;
-  border-radius: 6px;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
   background: #f7f9fc;
   border: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 14px;
 }
 .update-result.show { display: flex; }
 .feedback {
@@ -344,7 +333,7 @@ details.key-details[open] .key-toggle::before { content: "▾ "; }
   bottom: 16px;
   transform: translateX(-50%) translateY(16px);
   max-width: min(520px, calc(100vw - 32px));
-  padding: 7px 12px;
+  padding: 9px 14px;
   border-radius: 8px;
   background: #1f2937;
   color: #fff;
@@ -352,37 +341,16 @@ details.key-details[open] .key-toggle::before { content: "▾ "; }
   opacity: 0;
   pointer-events: none;
   transition: opacity .2s, transform .2s;
-  font-size: 12px;
+  font-size: 14px;
   z-index: 20;
 }
 .feedback.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 .feedback.error { background: #9f2f2f; }
 .feedback.ok { background: #176b4b; }
 .feedback.warn { background: #8a5a0d; }
-.main-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 220px;
-  gap: 12px;
-  align-items: stretch;
-}
-.left-card { min-width: 0; }
-.right-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.dashed-section {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--line);
-}
-.right-card .dashed-section { margin-top: auto; }
-.key-section-title {
-  font-size: 12px;
-  color: var(--muted);
-}
-@media (max-width: 620px) {
-  .main-grid { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 680px) {
+  .main-grid { grid-template-columns: 1fr; }
+  .right-card .bottom-section { margin-top: 14px; }
 }
 .hidden { display: none !important; }
 </style>
@@ -398,97 +366,101 @@ details.key-details[open] .key-toggle::before { content: "▾ "; }
     <button class="secondary small" id="refreshBtn" type="button">刷新</button>
   </header>
 
-  <div class="stack">
-    <section class="card" id="modem">
-      <div class="card-head">
-        <div class="card-title" id="modemStateHint">通信共享 · -</div>
-        <div class="head-actions">
-          <button id="modemConnectBtn" type="button">开启</button>
-          <button id="modemDisconnectBtn" class="hidden" type="button">断开</button>
-          <button class="link hidden" id="modemUnbindBtn" type="button">解绑</button>
+  <div class="main-grid">
+    <section class="card left-card" id="shareSettingsCard">
+      <div id="shareSettingsArea">
+        <div class="card-head" id="shareSettingsTitle">
+          <div class="card-title">文件互传设置</div>
+        </div>
+        <div class="mutex-line hidden" id="modemMutexNote">通信共享运行中，断开后可管理互传设置</div>
+        <div id="shareSettingsForm">
+          <div class="row">
+            <label class="lbl" for="deviceNameInput">设备名</label>
+            <input id="deviceNameInput" type="text" maxlength="24" placeholder="显示给附近设备的名称">
+            <button class="secondary small" id="saveSettingsBtn" type="button">保存</button>
+          </div>
+          <div class="row">
+            <label class="lbl" for="saveDirInput">接收目录</label>
+            <input id="saveDirInput" type="text" placeholder="选择文件保存位置">
+            <button class="secondary small" id="pickFolderBtn" type="button">选择</button>
+            <button class="secondary small" id="openReceiveDirBtn" type="button">打开</button>
+          </div>
         </div>
       </div>
-      <div class="metric-line hidden" id="modemTraffic">
-        <span id="modemTransportValue">-</span> · MTU <span id="modemMtuValue">-</span> · ↓ <span id="rxValue">0 B</span> / ↑ <span id="txValue">0 B</span>
-      </div>
-      <div class="pin-row hidden" id="modemPinSection">
-        <button class="secondary small" id="modemBindStartBtn" type="button">发起绑定</button>
-        <input id="modemPinInput" type="text" inputmode="numeric" maxlength="6" placeholder="6 位连接码">
-        <button class="small" id="modemBindPinBtn" type="button">确认</button>
+
+      <div class="dashed-section key-section">
+        <div id="keyDetails">
+          <div class="key-head">
+            <div class="card-title">密钥配置</div>
+            <span class="key-state missing" id="keyStatusText">未配置</span>
+          </div>
+          <div class="key-body">
+            <div class="row">
+              <label class="lbl" for="keyPathInput">.key 文件</label>
+              <input id="keyPathInput" type="text" placeholder=".key 文件路径">
+              <button class="secondary small" id="importKeyBtn" type="button">导入</button>
+            </div>
+            <div class="row">
+              <label class="lbl" for="keyContentInput">密钥内容</label>
+              <textarea id="keyContentInput" spellcheck="false" placeholder="或粘贴 [Nearby] 密钥内容"></textarea>
+              <button class="secondary small" id="importKeyContentBtn" type="button">导入</button>
+            </div>
+            <div class="row">
+              <label class="lbl" for="extractKeyInput">目录提取</label>
+              <input id="extractKeyInput" type="text" placeholder="解压目录或安装包路径">
+              <button class="secondary small" id="extractKeyBtn" type="button">提取</button>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
-    <div class="main-grid">
-      <section class="card left-card" id="shareSettingsCard">
-        <div id="shareSettingsArea">
-          <div class="card-head" id="shareSettingsTitle">
-            <div class="card-title">文件互传设置</div>
-          </div>
-          <div class="mutex-line hidden" id="modemMutexNote">通信共享运行中，断开后可管理互传设置</div>
-          <div id="shareSettingsForm">
-            <div class="row">
-              <label class="lbl" for="deviceNameInput">设备名</label>
-              <input id="deviceNameInput" type="text" maxlength="24" placeholder="显示给附近设备的名称">
-              <button class="secondary small" id="saveSettingsBtn" type="button">保存</button>
-            </div>
-            <div class="row">
-              <label class="lbl" for="saveDirInput">接收目录</label>
-              <input id="saveDirInput" type="text" placeholder="选择文件保存位置">
-              <button class="secondary small" id="pickFolderBtn" type="button">选择</button>
-              <button class="secondary small" id="openReceiveDirBtn" type="button">打开</button>
-            </div>
+    <section class="card right-card">
+      <div id="modem">
+        <div class="card-head">
+          <div class="card-title" id="modemStateHint">通信共享 · -</div>
+          <div class="head-actions">
+            <button id="modemConnectBtn" type="button">开启</button>
+            <button id="modemDisconnectBtn" class="hidden" type="button">断开</button>
+            <button class="link hidden" id="modemUnbindBtn" type="button">解绑</button>
           </div>
         </div>
-        <div class="dashed-section" id="serviceCard">
-          <div class="service-bar">
-            <span class="service-label">服务 <strong id="serviceValue">-</strong></span>
-            <button class="small" id="serviceInstallBtn" type="button">安装</button>
-            <button class="secondary small" id="serviceStartBtn" type="button">启动</button>
-            <button class="secondary small" id="serviceStopBtn" type="button">停止</button>
-            <button class="danger small" id="serviceUninstallBtn" type="button">卸载</button>
-            <button class="secondary small" id="clearLogsBtn" type="button">清日志</button>
-            <button class="secondary small" id="checkUpdateBtn" type="button">查更新</button>
-          </div>
-          <div class="update-result" id="updateResult">
-            <span id="updateText"></span>
-            <button class="secondary small" id="openReleaseBtn" type="button" style="display: none;">打开下载页</button>
-          </div>
+        <div class="metric-line hidden" id="modemTraffic">
+          <span id="modemTransportValue">-</span> · MTU <span id="modemMtuValue">-</span> · ↓ <span id="rxValue">0 B</span> / ↑ <span id="txValue">0 B</span>
         </div>
-      </section>
+        <div class="pin-row hidden" id="modemPinSection">
+          <button class="secondary small" id="modemBindStartBtn" type="button">发起绑定</button>
+          <input id="modemPinInput" type="text" inputmode="numeric" maxlength="6" placeholder="6 位连接码">
+          <button class="small" id="modemBindPinBtn" type="button">确认</button>
+        </div>
+      </div>
 
-      <aside class="card right-card">
+      <div class="dashed-section">
         <div class="switches">
           <label class="switch-item"><span>开机自启</span><input class="switch" id="autoStartInput" type="checkbox"></label>
           <label class="switch-item"><span>右键发送</span><input class="switch" id="contextMenuInput" type="checkbox"></label>
           <label class="switch-item"><span>局域网单广播</span><input class="switch" id="singleBroadcastInput" type="checkbox"></label>
         </div>
-        <div class="dashed-section key-section">
-          <div class="key-section-title">密钥</div>
-          <details class="key-details inline-key" id="keyDetails">
-            <summary>
-              <span class="key-state missing" id="keyStatusText">密钥：未配置</span>
-              <span class="key-toggle">更换</span>
-            </summary>
-            <div class="key-body">
-              <div class="row">
-                <label class="lbl" for="keyPathInput">.key 文件</label>
-                <input id="keyPathInput" type="text" placeholder=".key 文件路径">
-                <button class="secondary small" id="importKeyBtn" type="button">导入</button>
-              </div>
-              <div class="row">
-                <label class="lbl" for="keyContentInput">密钥内容</label>
-                <textarea id="keyContentInput" spellcheck="false" placeholder="或粘贴 [Nearby] 密钥内容"></textarea>
-              </div>
-              <div class="row">
-                <label class="lbl" for="extractKeyInput">目录提取</label>
-                <input id="extractKeyInput" type="text" placeholder="解压目录或安装包路径">
-                <button class="secondary small" id="extractKeyBtn" type="button">提取</button>
-              </div>
-            </div>
-          </details>
+      </div>
+
+      <div class="dashed-section bottom-section" id="serviceCard">
+        <div class="service-bar">
+          <span class="service-label">后台服务 <strong id="serviceValue">-</strong></span>
+          <div class="service-actions">
+            <button class="secondary small" id="serviceStopBtn" type="button">停止</button>
+            <button class="secondary small" id="serviceStartBtn" type="button">启动</button>
+            <button class="small" id="serviceInstallBtn" type="button">安装</button>
+            <button class="danger small" id="serviceUninstallBtn" type="button">卸载</button>
+            <button class="secondary small" id="clearLogsBtn" type="button">清日志</button>
+            <button class="secondary small" id="checkUpdateBtn" type="button">查更新</button>
+          </div>
         </div>
-      </aside>
-    </div>
+        <div class="update-result" id="updateResult">
+          <span id="updateText"></span>
+          <button class="secondary small" id="openReleaseBtn" type="button" style="display: none;">打开下载页</button>
+        </div>
+      </div>
+    </section>
   </div>
 </div>
 
@@ -671,18 +643,14 @@ details.key-details[open] .key-toggle::before { content: "▾ "; }
       if (byId('autoStartInput')) { byId('autoStartInput').checked = !!s.autoStart; }
       if (byId('contextMenuInput')) { byId('contextMenuInput').checked = !!s.shellContextMenu; }
       if (byId('singleBroadcastInput')) { byId('singleBroadcastInput').checked = !!s.singleBroadcastPreferLan; }
-      var keyDetails = byId('keyDetails');
-      if (keyDetails) { keyDetails.open = !s.hasKey; }
       state.lastHasKey = !!s.hasKey;
       state.formInitialized = true;
     } else if (state.lastHasKey !== !!s.hasKey) {
       state.lastHasKey = !!s.hasKey;
-      var kd = byId('keyDetails');
-      if (kd) { kd.open = !s.hasKey; }
     }
     var keyText = byId('keyStatusText');
     if (keyText) {
-      keyText.textContent = s.hasKey ? '密钥：已就绪 ✓' : '密钥：未配置';
+      keyText.textContent = s.hasKey ? '已就绪 ✓' : '未配置';
       keyText.className = 'key-state ' + (s.hasKey ? 'ok' : 'missing');
     }
   }
@@ -775,6 +743,23 @@ details.key-details[open] .key-toggle::before { content: "▾ "; }
       return api('/api/import-key', { method: 'POST', body: body }).then(function (data) {
         if (!data.ok) { throw new Error(data.error || '导入密钥失败。'); }
         if (byId('keyPathInput')) { byId('keyPathInput').value = data.keyPath || path; }
+        if (byId('keyContentInput')) { byId('keyContentInput').value = ''; }
+        feedback(data.message || '密钥导入成功。', 'ok');
+        return refreshStatus();
+      });
+    });
+  });
+
+  on('importKeyContentBtn', 'click', function () {
+    if (!byId('keyContentInput')) { return; }
+    var content = byId('keyContentInput').value;
+    runAction(byId('importKeyContentBtn'), function () {
+      if (!content.trim()) {
+        return Promise.reject(new Error('请粘贴密钥内容。'));
+      }
+      return api('/api/import-key', { method: 'POST', body: { content: content } }).then(function (data) {
+        if (!data.ok) { throw new Error(data.error || '导入密钥失败。'); }
+        if (byId('keyPathInput')) { byId('keyPathInput').value = data.keyPath || ''; }
         if (byId('keyContentInput')) { byId('keyContentInput').value = ''; }
         feedback(data.message || '密钥导入成功。', 'ok');
         return refreshStatus();
