@@ -169,6 +169,10 @@ impl CancellationToken {
                 return;
             };
             let notified = inner.notify.notified();
+            tokio::pin!(notified);
+            // Register before checking the flag so a concurrent `cancel`
+            // between the check and `await` cannot be lost.
+            notified.as_mut().enable();
             if inner.cancelled.load(Ordering::SeqCst) {
                 return;
             }
@@ -230,10 +234,7 @@ pub fn startup_log_write(event_tag: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| format!("{}.{:09}Z", d.as_secs(), d.subsec_nanos()))
-        .unwrap_or_else(|_| "0.000000000Z".to_string());
+    let timestamp = crate::background_runner::timestamp_o();
     let line = format!("{} {}\n", timestamp, event_tag);
     let _guard = LOG_LOCK.lock();
     if let Ok(meta) = std::fs::metadata(&path) {

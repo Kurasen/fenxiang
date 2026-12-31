@@ -157,7 +157,7 @@ pub fn format_lan_rx_done(
     )
 }
 
-fn timestamp_o() -> String {
+pub(crate) fn timestamp_o() -> String {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();

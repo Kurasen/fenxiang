@@ -426,6 +426,10 @@ impl<T: Clone> WaitCell<T> {
     async fn wait(&self) -> T {
         loop {
             let notified = self.inner.notify.notified();
+            tokio::pin!(notified);
+            // Register the waiter before checking the value so a concurrent
+            // `try_set` between the check and `await` cannot be lost.
+            notified.as_mut().enable();
             if let Some(value) = self
                 .inner
                 .value
@@ -467,6 +471,41 @@ async fn wait_with_timeout<T: Clone>(
 }
 
 // ---- Resource group with cancellation ------------------------------------
+
+struct RfcommDisposeGuard {
+    client: Option<Arc<BluetoothRfcommClient>>,
+}
+
+impl RfcommDisposeGuard {
+    fn new(client: Arc<BluetoothRfcommClient>) -> Self {
+        Self {
+            client: Some(client),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.client = None;
+    }
+}
+
+impl Drop for RfcommDisposeGuard {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take() {
+            client.dispose();
+        }
+    }
+}
+
+fn describe_error_for_trace(err: &ServiceEngineError) -> String {
+    match err {
+        ServiceEngineError::Radio(radio) => format!(
+            "RadioException(reason={},native={})",
+            radio.reason().as_str(),
+            radio.native_error_code()
+        ),
+        other => other.type_name().to_string(),
+    }
+}
 
 struct BgGroup {
     cancel: CancellationToken,
@@ -2617,7 +2656,10 @@ impl ModemShareEngine {
                 return Ok(self.get_snapshot());
             }
             Err(err) => {
-                self.trace(&format!("modem_connect_failed:{}", err.type_name()));
+                self.trace(&format!(
+                    "modem_connect_failed:{}",
+                    describe_error_for_trace(&err)
+                ));
                 self.set_state(
                     "error",
                     "",
@@ -2939,6 +2981,7 @@ impl ModemShareEngine {
 
             let conn_tx_seq = Arc::new(AtomicI64::new(0));
             let br_client: Option<Arc<BluetoothRfcommClient>>;
+            let mut br_guard: Option<RfcommDisposeGuard> = None;
             let mut lan_write: Option<OwnedWriteHalf> = None;
 
             if use_br {
@@ -2950,6 +2993,7 @@ impl ModemShareEngine {
                 let local_bt_mac =
                     BluetoothRfcommClient::try_get_local_bluetooth_mac_async().await;
                 let client = Arc::new(BluetoothRfcommClient::new());
+                br_guard = Some(RfcommDisposeGuard::new(Arc::clone(&client)));
                 let (rcancel, watcher) = bridge_cancel(ct);
                 let connect_result = client
                     .connect_with_cancel(peer_bt_mac48, Duration::from_secs(10), Some(&rcancel))
@@ -3574,6 +3618,9 @@ impl ModemShareEngine {
                 None
             };
 
+            if let Some(guard) = br_guard.as_mut() {
+                guard.disarm();
+            }
             Ok(Some(ActiveModemSession {
                 transport_mode: transport_label.to_string(),
                 local_p2p_ip: go_info.go_ipv4.clone(),
@@ -3608,7 +3655,7 @@ impl ModemShareEngine {
                 self.trace(&format!(
                     "modem_connect_failed:{}:{}",
                     transport_label,
-                    err.type_name()
+                    describe_error_for_trace(&err)
                 ));
                 Ok(None)
             }
@@ -3658,6 +3705,7 @@ impl ModemShareEngine {
             let conn_tx_seq = Arc::new(AtomicI64::new(0));
 
             let br_client = Arc::new(BluetoothRfcommClient::new());
+            let mut br_guard = RfcommDisposeGuard::new(Arc::clone(&br_client));
             {
                 let (rcancel, watcher) = bridge_cancel(ct);
                 let result = br_client
@@ -4280,6 +4328,7 @@ impl ModemShareEngine {
                 let next_br_conn_seq = Some(Arc::new(move || {
                     seq.fetch_add(2, Ordering::SeqCst) + 2
                 }) as Arc<dyn Fn() -> i64 + Send + Sync>);
+                br_guard.disarm();
                 Ok(Some(ActiveModemSession {
                     transport_mode: transport_label.to_string(),
                     local_p2p_ip: gc_info.local_ipv4.clone(),
@@ -4315,7 +4364,7 @@ impl ModemShareEngine {
                 self.trace(&format!(
                     "modem_connect_failed:{}:{}",
                     transport_label,
-                    err.type_name()
+                    describe_error_for_trace(&err)
                 ));
                 Ok(None)
             }
@@ -4654,8 +4703,8 @@ impl ModemShareEngine {
                     }
 
                     if is_signal
-                        && !cap_neg.is_completed()
-                        && signal_rx_trace_count.fetch_add(1, Ordering::SeqCst) < 5
+                        && !ril_hs.is_completed()
+                        && signal_rx_trace_count.fetch_add(1, Ordering::SeqCst) < 10
                     {
                         let receiver = if data.len() >= 16 {
                             i32::from_le_bytes(data[12..16].try_into().unwrap())
@@ -5703,5 +5752,60 @@ mod tests {
         enc.extend_from_slice(&tail);
         let decrypted = SoftBusModemCrypto::decrypt_raw_aes_gcm(&key, &enc).unwrap();
         assert_eq!(decrypted, plain);
+        assert!(SoftBusModemCrypto::decrypt_raw_aes_gcm(&key, &enc[..enc.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn aes256_gcm_nonce_is_byte_compatible_with_core_golden_impl() {
+        let mut rng = rand::thread_rng();
+        let mut lengths = vec![0usize, 1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 127, 255, 1024];
+        for _ in 0..64 {
+            lengths.push((rand::random::<u16>() % 512) as usize);
+        }
+        for len in lengths {
+            let mut key = [0u8; 32];
+            rng.fill_bytes(&mut key);
+            let mut plain = vec![0u8; len];
+            rng.fill_bytes(&mut plain);
+
+            let golden = SoftBusModemCrypto::encrypt_raw_aes_gcm(&key, &plain).unwrap();
+            let iv: [u8; 12] = golden[..12].try_into().unwrap();
+            let golden_tail = &golden[12..];
+            let ours = aes256_gcm_encrypt_nonce(&key, &iv, &plain).unwrap();
+            assert_eq!(ours.as_slice(), golden_tail, "byte mismatch at len={}", len);
+
+            let mut wire = iv.to_vec();
+            wire.extend_from_slice(&ours);
+            let decrypted = SoftBusModemCrypto::decrypt_raw_aes_gcm(&key, &wire).unwrap();
+            assert_eq!(decrypted, plain, "round trip mismatch at len={}", len);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wait_cell_concurrent_try_set_and_wait_never_loses_wakeup() {
+        let mut lost_wakeups = 0usize;
+        for iteration in 0..1000usize {
+            let cell: WaitCell<usize> = WaitCell::new();
+            let waiter_cell = cell.clone();
+            let barrier = Arc::new(tokio::sync::Barrier::new(2));
+            let waiter_barrier = Arc::clone(&barrier);
+            let setter_barrier = Arc::clone(&barrier);
+            let waiter = tokio::spawn(async move {
+                waiter_barrier.wait().await;
+                tokio::time::timeout(Duration::from_secs(1), waiter_cell.wait())
+                    .await
+                    .ok()
+            });
+            let setter = tokio::spawn(async move {
+                setter_barrier.wait().await;
+                cell.try_set(iteration);
+            });
+            let value = waiter.await.unwrap();
+            setter.await.unwrap();
+            if value != Some(iteration) {
+                lost_wakeups += 1;
+            }
+        }
+        assert_eq!(lost_wakeups, 0, "lost wakeups: {}", lost_wakeups);
     }
 }

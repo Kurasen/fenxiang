@@ -60,6 +60,10 @@ impl CancelToken {
                 return;
             }
             let notified = self.inner.notify.notified();
+            tokio::pin!(notified);
+            // Register before re-checking so a concurrent `cancel` between
+            // the check and `await` cannot be lost.
+            notified.as_mut().enable();
             if self.is_cancelled() {
                 return;
             }

@@ -350,18 +350,26 @@ impl BleShareScanner {
                 tokio::time::sleep(Duration::from_millis(600)).await;
             } else {
                 let notified = first_named.notified();
-                match deadline {
-                    Some(deadline) => {
-                        tokio::select! {
-                            _ = tokio::time::sleep_until(deadline) => {}
-                            _ = notified => {
-                                tokio::time::sleep(Duration::from_millis(600)).await;
+                tokio::pin!(notified);
+                // Enable before re-checking the accumulator so an event that
+                // arrives between the check and the await is not lost.
+                notified.as_mut().enable();
+                if accumulator.has_named_fe35() {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                } else {
+                    match deadline {
+                        Some(deadline) => {
+                            tokio::select! {
+                                _ = tokio::time::sleep_until(deadline) => {}
+                                _ = notified => {
+                                    tokio::time::sleep(Duration::from_millis(600)).await;
+                                }
                             }
                         }
-                    }
-                    None => {
-                        notified.await;
-                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        None => {
+                            notified.await;
+                            tokio::time::sleep(Duration::from_millis(600)).await;
+                        }
                     }
                 }
             }
