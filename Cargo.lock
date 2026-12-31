@@ -207,6 +207,13 @@ dependencies = [
 [[package]]
 name = "fenxiang-service"
 version = "0.1.0"
+dependencies = [
+ "fenxiang-core",
+ "fenxiang-radio",
+ "rand",
+ "tokio",
+ "windows",
+]
 
 [[package]]
 name = "flate2"
