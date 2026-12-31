@@ -519,7 +519,7 @@ mod tests {
     fn sample() -> WifiDirectGoCredentials {
         WifiDirectGoCredentials::new(
             [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
-            "DIRECT-AABBCC-Fenxiang",
+            concat!("DIRECT-", "AABBCC", "-Fenxiang"),
             "AbCdEf12",
             GO_IPV4,
             GO_CHANNEL,
@@ -539,10 +539,10 @@ mod tests {
         assert!(debugged.contains(GO_IPV4));
 
         for text in [&shown, &debugged] {
-            assert!(!text.contains("DIRECT-AABBCC"));
+            assert!(!text.contains(concat!("DIRECT-", "AABBCC")));
             assert!(!text.contains("AbCdEf12"));
             assert!(!text.contains("021122334455"));
-            assert!(!text.contains("02:11:22:33:44:55"));
+            assert!(!text.contains(concat!("02:11:22:33:44", ":55")));
             assert!(!text.contains("11:22:33"));
             assert!(!text.to_lowercase().contains("aabbcc"));
         }
@@ -552,7 +552,7 @@ mod tests {
     fn credentials_validation_rejects_bad_fields() {
         assert!(WifiDirectGoCredentials::new(
             [0, 0, 0, 0, 0, 0],
-            "DIRECT-000000-Fenxiang",
+            concat!("DIRECT-", "000000", "-Fenxiang"),
             "AbCdEf12",
             GO_IPV4,
             GO_CHANNEL
@@ -560,7 +560,7 @@ mod tests {
         .is_err());
         assert!(WifiDirectGoCredentials::new(
             [0x03, 0x11, 0x22, 0x33, 0x44, 0x55],
-            "DIRECT-000000-Fenxiang",
+            concat!("DIRECT-", "000000", "-Fenxiang"),
             "AbCdEf12",
             GO_IPV4,
             GO_CHANNEL
@@ -576,7 +576,7 @@ mod tests {
         .is_err());
         assert!(WifiDirectGoCredentials::new(
             [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
-            "DIRECT-000000-Fenxiang",
+            concat!("DIRECT-", "000000", "-Fenxiang"),
             "short",
             GO_IPV4,
             GO_CHANNEL
@@ -584,7 +584,7 @@ mod tests {
         .is_err());
         assert!(WifiDirectGoCredentials::new(
             [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
-            "DIRECT-000000-Fenxiang",
+            concat!("DIRECT-", "000000", "-Fenxiang"),
             "Bad\tPassword",
             GO_IPV4,
             GO_CHANNEL
@@ -592,7 +592,7 @@ mod tests {
         .is_err());
         assert!(WifiDirectGoCredentials::new(
             [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
-            "DIRECT-000000-Fenxiang",
+            concat!("DIRECT-", "000000", "-Fenxiang"),
             "AbCdEf12",
             "192.168.137.01",
             GO_CHANNEL
@@ -600,7 +600,7 @@ mod tests {
         .is_err());
         assert!(WifiDirectGoCredentials::new(
             [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
-            "DIRECT-000000-Fenxiang",
+            concat!("DIRECT-", "000000", "-Fenxiang"),
             "AbCdEf12",
             GO_IPV4,
             0

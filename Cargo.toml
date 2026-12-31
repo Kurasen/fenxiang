@@ -13,3 +13,9 @@ opt-level = "z"
 strip = true
 panic = "abort"
 codegen-units = 1
+
+[profile.dev.package.rsa]
+opt-level = 2
+
+[profile.dev.package.num-bigint-dig]
+opt-level = 2
