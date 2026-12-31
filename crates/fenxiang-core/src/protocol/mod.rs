@@ -3,6 +3,8 @@
 pub mod ble_adv;
 pub mod ccmp;
 pub mod control_crypto;
+pub mod dfile;
+pub mod dtcp;
 pub mod handshake;
 pub mod p2p_codec;
 pub mod rsa_codec;
