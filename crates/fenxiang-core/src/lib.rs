@@ -4,6 +4,7 @@ pub mod auth;
 pub mod config;
 pub mod identity;
 pub mod ipc;
+pub mod protocol;
 pub mod startup;
 pub mod update;
 
