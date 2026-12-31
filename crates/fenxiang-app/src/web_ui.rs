@@ -492,6 +492,13 @@ impl WebBackend {
         )
     }
 
+    pub fn pick_installer_file(&self) -> Option<String> {
+        if !self.inner.apply_system_changes {
+            return None;
+        }
+        dialogs::pick_installer_file()
+    }
+
     fn ipc_path(&self) -> String {
         Path::new(&self.inner.shared_data_dir)
             .join("ipc.json")
@@ -751,6 +758,7 @@ async fn handle_api(backend: &WebBackend, request: &HttpRequest) -> HttpResponse
         ("POST", "/api/settings") => handle_settings(backend, &request.body).await,
         ("POST", "/api/open-receive-dir") => handle_open_receive_dir(backend).await,
         ("POST", "/api/pick-folder") => handle_pick_folder(backend).await,
+        ("POST", "/api/pick-installer") => handle_pick_installer(backend).await,
         ("POST", "/api/send-files") => handle_send_files(backend).await,
         ("POST", "/api/import-key") => handle_import_key(backend, &request.body).await,
         ("POST", "/api/extract-key") => handle_extract_key(backend, &request.body).await,
@@ -897,6 +905,32 @@ async fn handle_pick_folder(backend: &WebBackend) -> HttpResponse {
                 "ok": true,
                 "cancelled": true,
                 "path": Value::Null,
+            }),
+        ),
+    }
+}
+
+async fn handle_pick_installer(backend: &WebBackend) -> HttpResponse {
+    if !backend.inner.apply_system_changes {
+        return json_error(503, "system_actions_disabled");
+    }
+    let backend = backend.clone();
+    let selected = tokio::task::spawn_blocking(move || backend.pick_installer_file())
+        .await
+        .unwrap_or(None);
+    match selected {
+        Some(path) => HttpResponse::json_value(
+            200,
+            &json!({
+                "ok": true,
+                "path": path,
+            }),
+        ),
+        None => HttpResponse::json_value(
+            200,
+            &json!({
+                "ok": false,
+                "cancelled": true,
             }),
         ),
     }
@@ -2175,6 +2209,41 @@ mod tests {
         assert!(text.contains("\"ok\":true"));
 
         drop(started);
+        let _ = fs::remove_dir_all(&temp_local);
+        let _ = fs::remove_dir_all(&temp_shared);
+    }
+
+    #[tokio::test]
+    async fn pick_installer_route_requires_token_and_system_actions() {
+        let temp_local = unique_temp_dir("installer-local");
+        let temp_shared = unique_temp_dir("installer-shared");
+        fs::create_dir_all(&temp_local).unwrap();
+        let backend = WebBackend::for_test(
+            temp_local.to_string_lossy().into_owned(),
+            temp_shared.to_string_lossy().into_owned(),
+        );
+        let token = generate_token();
+
+        assert!(backend.pick_installer_file().is_none());
+
+        let unauthorized = make_request("POST", "/api/pick-installer", &[], b"");
+        assert_eq!(
+            route_request(&backend, &token, unauthorized).await.status,
+            403
+        );
+
+        let authorized = make_request(
+            "POST",
+            "/api/pick-installer",
+            &[(TOKEN_HEADER_NAME, &token)],
+            b"",
+        );
+        let response = route_request(&backend, &token, authorized).await;
+        assert_eq!(response.status, 503);
+        let body = response.json_body().expect("json body");
+        assert_eq!(body["ok"], json!(false));
+        assert_eq!(body["error"], json!("system_actions_disabled"));
+
         let _ = fs::remove_dir_all(&temp_local);
         let _ = fs::remove_dir_all(&temp_shared);
     }

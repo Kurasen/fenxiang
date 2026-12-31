@@ -396,18 +396,9 @@ button:disabled { opacity: .55; cursor: wait; }
           </div>
           <div class="key-body">
             <div class="row">
-              <label class="lbl" for="keyPathInput">.key 文件</label>
-              <input id="keyPathInput" type="text" placeholder=".key 文件路径">
-              <button class="secondary small" id="importKeyBtn" type="button">导入</button>
-            </div>
-            <div class="row">
-              <label class="lbl" for="keyContentInput">密钥内容</label>
-              <textarea id="keyContentInput" spellcheck="false" placeholder="或粘贴 [Nearby] 密钥内容"></textarea>
-              <button class="secondary small" id="importKeyContentBtn" type="button">导入</button>
-            </div>
-            <div class="row">
-              <label class="lbl" for="extractKeyInput">目录提取</label>
-              <input id="extractKeyInput" type="text" placeholder="解压目录或安装包路径">
+              <label class="lbl" for="extractKeyInput">安装包</label>
+              <input id="extractKeyInput" type="text" placeholder="选择华为电脑管家安装包">
+              <button class="secondary small" id="pickInstallerBtn" type="button">选择</button>
               <button class="secondary small" id="extractKeyBtn" type="button">提取</button>
             </div>
           </div>
@@ -731,38 +722,16 @@ button:disabled { opacity: .55; cursor: wait; }
     });
   });
 
-  on('importKeyBtn', 'click', function () {
-    if (!byId('keyPathInput') || !byId('keyContentInput')) { return; }
-    var path = byId('keyPathInput').value.trim();
-    var content = byId('keyContentInput').value;
-    runAction(byId('importKeyBtn'), function () {
-      var body = path ? { path: path } : { content: content };
-      if (!path && !content.trim()) {
-        return Promise.reject(new Error('请填写密钥文件路径或粘贴密钥内容。'));
-      }
-      return api('/api/import-key', { method: 'POST', body: body }).then(function (data) {
-        if (!data.ok) { throw new Error(data.error || '导入密钥失败。'); }
-        if (byId('keyPathInput')) { byId('keyPathInput').value = data.keyPath || path; }
-        if (byId('keyContentInput')) { byId('keyContentInput').value = ''; }
-        feedback(data.message || '密钥导入成功。', 'ok');
-        return refreshStatus();
-      });
-    });
-  });
-
-  on('importKeyContentBtn', 'click', function () {
-    if (!byId('keyContentInput')) { return; }
-    var content = byId('keyContentInput').value;
-    runAction(byId('importKeyContentBtn'), function () {
-      if (!content.trim()) {
-        return Promise.reject(new Error('请粘贴密钥内容。'));
-      }
-      return api('/api/import-key', { method: 'POST', body: { content: content } }).then(function (data) {
-        if (!data.ok) { throw new Error(data.error || '导入密钥失败。'); }
-        if (byId('keyPathInput')) { byId('keyPathInput').value = data.keyPath || ''; }
-        if (byId('keyContentInput')) { byId('keyContentInput').value = ''; }
-        feedback(data.message || '密钥导入成功。', 'ok');
-        return refreshStatus();
+  on('pickInstallerBtn', 'click', function () {
+    runAction(byId('pickInstallerBtn'), function () {
+      return api('/api/pick-installer', { method: 'POST' }).then(function (data) {
+        if (data.ok && data.path && !data.cancelled) {
+          if (byId('extractKeyInput')) { byId('extractKeyInput').value = data.path; }
+        } else if (data.cancelled) {
+          feedback('已取消选择安装包。', '');
+        } else {
+          throw new Error(data.error || '选择安装包失败。');
+        }
       });
     });
   });
@@ -772,9 +741,9 @@ button:disabled { opacity: .55; cursor: wait; }
     var source = byId('extractKeyInput').value.trim();
     runAction(byId('extractKeyBtn'), function () {
       if (!source) {
-        return Promise.reject(new Error('请填写包含密钥文件的目录或安装包路径。'));
+        return Promise.reject(new Error('请选择华为电脑管家安装包。'));
       }
-      return api('/api/extract-key', { method: 'POST', body: { directory: source } }).then(function (data) {
+      return api('/api/extract-key', { method: 'POST', body: { path: source } }).then(function (data) {
         if (!data.ok) { throw new Error(data.error || '提取密钥失败。'); }
         feedback(data.message || '密钥提取并导入成功。', 'ok');
         return refreshStatus();

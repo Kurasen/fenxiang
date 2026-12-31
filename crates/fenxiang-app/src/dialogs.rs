@@ -149,6 +149,33 @@ mod windows_impl {
         parse_open_file_buffer(&buffer)
     }
 
+    pub fn pick_installer_file() -> Option<String> {
+        let _com = ComInit::new();
+        const BUFFER_LEN: usize = 32_768;
+        let mut buffer: Vec<u16> = vec![0u16; BUFFER_LEN];
+        let filter: Vec<u16> = "安装包 (*.exe;*.zip;*.7z)\0*.exe;*.zip;*.7z\0所有文件 (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let title = wide("选择华为电脑管家安装包");
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: HWND::default(),
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: PWSTR(buffer.as_mut_ptr()),
+            nMaxFile: buffer.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        let selected = unsafe { GetOpenFileNameW(&mut ofn) };
+        if !selected.as_bool() {
+            return None;
+        }
+        parse_open_file_buffer(&buffer).into_iter().next()
+    }
+
     pub fn pick_folder() -> Option<String> {
         let _com = ComInit::new();
         let title = wide("选择接收文件夹");
@@ -250,6 +277,10 @@ mod windows_impl {
         Vec::new()
     }
 
+    pub fn pick_installer_file() -> Option<String> {
+        None
+    }
+
     pub fn pick_folder() -> Option<String> {
         None
     }
@@ -273,6 +304,10 @@ mod windows_impl {
 
 pub fn pick_files() -> Vec<String> {
     windows_impl::pick_files()
+}
+
+pub fn pick_installer_file() -> Option<String> {
+    windows_impl::pick_installer_file()
 }
 
 pub fn pick_folder() -> Option<String> {
@@ -327,6 +362,16 @@ mod tests {
                 "C:\\Temp\\folder\\alpha.txt".to_string(),
                 "C:\\Temp\\folder\\beta.txt".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn parses_installer_single_selection_buffer() {
+        let mut buffer = utf16(r"C:\Downloads\Huawei\PCManager_setup.exe");
+        buffer.extend([0u16; 4]);
+        assert_eq!(
+            parse_open_file_buffer(&buffer).into_iter().next(),
+            Some(r"C:\Downloads\Huawei\PCManager_setup.exe".to_string())
         );
     }
 
