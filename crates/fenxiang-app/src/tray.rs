@@ -5,10 +5,11 @@
 //! Explorer shell-send pipe listener. Every Win32 handle is wrapped in an RAII
 //! newtype and released on drop.
 
+use crate::app_backend::{self, AppBackend};
 use crate::dialogs;
+use crate::native_ui::SettingsWindow;
 use crate::shell_send_pipe::{ShellSendIpcServer, ShellSendPipe};
 use crate::startup_log;
-use crate::web_ui::{self, StartedWebUi, WebBackend};
 
 const TRAY_ICON_ID: u32 = 1;
 const WM_TRAY_ICON: u32 = 0x8000 + 1; // WM_APP + 1
@@ -226,16 +227,16 @@ mod windows_tray {
 
     struct TrayState {
         // Drop order matters: remove the notification icon while the window
-        // still exists, release the icon, then destroy the window.
+        // still exists, release the icon, destroy the settings window, then
+        // destroy the tray window.
         notify: Option<NotifyIconGuard>,
         icon: Option<HiconGuard>,
+        settings: Option<SettingsWindow>,
         window: HwndGuard,
         taskbar_created_message: u32,
-        web_ui: Option<StartedWebUi>,
         shell_pipe: Option<ShellSendIpcServer>,
-        backend: WebBackend,
+        backend: AppBackend,
         runtime: tokio::runtime::Handle,
-        settings_url: String,
         _single_instance: SingleInstanceGuard,
     }
 
@@ -277,20 +278,28 @@ mod windows_tray {
         }
     }
 
-    fn open_settings_url(state: &TrayState) {
-        let _ = dialogs::open_url(&state.settings_url);
+    fn open_settings(state: &mut TrayState) {
+        if state.settings.is_none() {
+            state.settings = SettingsWindow::create(state.backend.clone(), state.runtime.clone());
+            if state.settings.is_none() {
+                startup_log::write("tray_native_ui_failed");
+            }
+        }
+        if let Some(window) = state.settings.as_ref() {
+            window.show_and_foreground();
+        }
     }
 
     fn handle_command(state: &mut TrayState, hwnd: HWND, command: u32) {
         match command {
-            MENU_ID_OPEN => open_settings_url(state),
+            MENU_ID_OPEN => open_settings(state),
             MENU_ID_MODEM => {
                 let modem = state.backend.modem_status_with_timeout(300);
                 match modem_menu_action(&modem.state, modem.bound) {
                     ModemMenuAction::Disconnect => {
                         let backend = state.backend.clone();
                         state.runtime.spawn(async move {
-                            let body = match web_ui::modem_disconnect(&backend).await {
+                            let body = match app_backend::modem_disconnect(&backend).await {
                                 Ok(status) if !status.message.trim().is_empty() => status.message,
                                 Ok(_) => "已断开通信共享。".to_string(),
                                 Err(error) => format!("断开通信共享失败：{}", error),
@@ -303,7 +312,7 @@ mod windows_tray {
                     ModemMenuAction::Connect => {
                         let backend = state.backend.clone();
                         state.runtime.spawn(async move {
-                            let body = match web_ui::modem_connect(&backend).await {
+                            let body = match app_backend::modem_connect(&backend).await {
                                 Ok(status) if !status.message.trim().is_empty() => status.message,
                                 Ok(_) => "已开启通信共享。".to_string(),
                                 Err(error) => format!("开启通信共享失败：{}", error),
@@ -313,10 +322,7 @@ mod windows_tray {
                             );
                         });
                     }
-                    ModemMenuAction::Bind => {
-                        let url = format!("{}#modem", state.settings_url);
-                        let _ = dialogs::open_url(&url);
-                    }
+                    ModemMenuAction::Bind => open_settings(state),
                 }
             }
             MENU_ID_EXIT => unsafe {
@@ -404,7 +410,7 @@ mod windows_tray {
         match message {
             WM_TRAY_ICON => {
                 match lparam.0 as u32 {
-                    WM_LBUTTONDBLCLK => open_settings_url(state),
+                    WM_LBUTTONDBLCLK => open_settings(state),
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_context_menu(state, hwnd),
                     _ => {}
                 }
@@ -416,6 +422,7 @@ mod windows_tray {
                 LRESULT(0)
             }
             WM_CLOSE => {
+                let _ = state.settings.take();
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
@@ -428,7 +435,7 @@ mod windows_tray {
     }
 
     fn start_shell_pipe(
-        backend: &WebBackend,
+        backend: &AppBackend,
         runtime: &tokio::runtime::Handle,
     ) -> Option<ShellSendIpcServer> {
         let callback_backend = backend.clone();
@@ -437,7 +444,7 @@ mod windows_tray {
             let backend = callback_backend.clone();
             let runtime = callback_runtime.clone();
             runtime.spawn(async move {
-                let _ = web_ui::deliver_files(&backend, batch).await;
+                let _ = app_backend::deliver_files(&backend, batch).await;
             });
         }) {
             Ok(server) => {
@@ -452,7 +459,7 @@ mod windows_tray {
     }
 
     fn deliver_pending_paths(
-        backend: &WebBackend,
+        backend: &AppBackend,
         runtime: &tokio::runtime::Handle,
         paths: Vec<String>,
     ) {
@@ -461,7 +468,7 @@ mod windows_tray {
         }
         let backend = backend.clone();
         runtime.spawn(async move {
-            let _ = web_ui::deliver_files(&backend, paths).await;
+            let _ = app_backend::deliver_files(&backend, paths).await;
         });
     }
 
@@ -505,16 +512,8 @@ mod windows_tray {
             }
         };
 
-        let backend = WebBackend::production();
-        let web_ui = match web_ui::start_web_ui(backend.clone()) {
-            Ok(started) => started,
-            Err(_) => {
-                startup_log::write("tray_web_ui_failed");
-                return 1;
-            }
-        };
-        startup_log::write("tray_web_ui_ready");
-        let settings_url = web_ui.url.clone();
+        let backend = AppBackend::production();
+        startup_log::write("tray_native_ui_ready");
 
         let shell_pipe = start_shell_pipe(&backend, &runtime);
         if let Some(paths) = shell_send_paths.as_ref() {
@@ -568,13 +567,12 @@ mod windows_tray {
         let state_ptr = Box::into_raw(Box::new(TrayState {
             notify: None,
             icon: Some(icon),
+            settings: None,
             window: HwndGuard(HWND::default()),
             taskbar_created_message: taskbar_message,
-            web_ui: None,
             shell_pipe: None,
             backend,
             runtime: runtime.clone(),
-            settings_url,
             _single_instance: single_instance,
         }));
 
@@ -606,7 +604,6 @@ mod windows_tray {
 
         unsafe {
             (*state_ptr).window = HwndGuard(hwnd);
-            (*state_ptr).web_ui = Some(web_ui);
             (*state_ptr).shell_pipe = shell_pipe;
             let icon_handle = (*state_ptr)
                 .icon
