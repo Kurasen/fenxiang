@@ -10,6 +10,7 @@ pub mod bluetooth_adapter;
 pub mod error;
 pub mod hci_probe;
 pub mod intel_hci;
+pub mod modem;
 pub mod multi_adv_hci;
 pub mod network_profile;
 pub mod wifi_direct;

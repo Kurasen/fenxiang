@@ -14,6 +14,7 @@ windows = { version = "0.101", features = [
     "Win32_System_IO",
     "Win32_Devices_Bluetooth",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_WiFi",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Devices_Bluetooth",
