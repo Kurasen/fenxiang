@@ -587,20 +587,24 @@ mod windows_tray {
             );
             if (*state_ptr).notify.is_none() {
                 startup_log::write("tray_notify_icon_failed");
+            } else {
+                startup_log::write("tray_icon_ready");
             }
         }
 
-        let mut message = MSG::default();
-        loop {
-            let result = unsafe { GetMessageW(&mut message, None, 0, 0) };
-            if result.0 <= 0 {
-                break;
+        tokio::task::block_in_place(|| {
+            let mut message = MSG::default();
+            loop {
+                let result = unsafe { GetMessageW(&mut message, None, 0, 0) };
+                if result.0 <= 0 {
+                    break;
+                }
+                unsafe {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
             }
-            unsafe {
-                let _ = TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-        }
+        });
 
         startup_log::write("tray_exit");
         unsafe {
