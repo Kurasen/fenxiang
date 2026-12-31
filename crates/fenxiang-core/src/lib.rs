@@ -4,6 +4,8 @@ pub mod auth;
 pub mod config;
 pub mod identity;
 pub mod ipc;
+pub mod lan;
+pub mod modem;
 pub mod protocol;
 pub mod startup;
 pub mod update;

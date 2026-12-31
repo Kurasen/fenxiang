@@ -179,6 +179,7 @@ name = "fenxiang-core"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "flate2",
  "hmac",
  "rand",
  "regex",
