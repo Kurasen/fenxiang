@@ -1,8 +1,9 @@
 //! Minimal loopback HTTP/1.1 settings UI and REST API for the Fenxiang tray.
 //!
-//! Binds only `127.0.0.1:0`, protects the page with a per-run query token and
-//! every `/api/*` route with the `X-Fenxiang-Token` request header, and embeds
-//! one dependency-free HTML document. No framework and no external resource.
+//! Binds only `127.0.0.1:0`, injects a per-run token into the page and
+//! protects every `/api/*` route with the `X-Fenxiang-Token` request header,
+//! and embeds one dependency-free HTML document. No framework and no external
+//! resource.
 
 use crate::dialogs;
 use crate::startup_log;
@@ -88,16 +89,6 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         diff |= a ^ b;
     }
     diff == 0
-}
-
-pub fn ui_authorized(expected_token: &str, request: &HttpRequest) -> bool {
-    if !request.method.eq_ignore_ascii_case("GET") {
-        return false;
-    }
-    match request.query_value("token") {
-        Some(candidate) => constant_time_eq(candidate.as_bytes(), expected_token.as_bytes()),
-        None => false,
-    }
 }
 
 pub fn api_authorized(expected_token: &str, request: &HttpRequest) -> bool {
@@ -253,7 +244,7 @@ impl HttpResponse {
         }
     }
 
-    pub fn html(body: &'static str) -> Self {
+    pub fn html(body: impl Into<String>) -> Self {
         Self::text(200, "text/html; charset=utf-8", body)
     }
 
@@ -1622,7 +1613,7 @@ pub fn start_web_ui(backend: WebBackend) -> io::Result<StartedWebUi> {
     let task = handle.spawn(async move {
         serve_loop(listener, serve_token, backend).await;
     });
-    let url = format!("http://127.0.0.1:{}/?token={}", port, token);
+    let url = format!("http://127.0.0.1:{}/", port);
     Ok(StartedWebUi {
         port,
         token,
@@ -1725,10 +1716,8 @@ async fn route_request(
         if !request.method.eq_ignore_ascii_case("GET") {
             return json_error(405, "method_not_allowed");
         }
-        if !ui_authorized(token, &request) {
-            return HttpResponse::text(403, "text/plain; charset=utf-8", "403 Forbidden");
-        }
-        return HttpResponse::html(WEB_UI_HTML);
+        let html = WEB_UI_HTML.replace("__FENXIANG_TOKEN__", token);
+        return HttpResponse::html(html);
     }
 
     if request.path.starts_with("/api/") {
@@ -1938,21 +1927,24 @@ mod tests {
         );
         let token = generate_token();
 
-        let missing_ui = make_request("GET", "/", &[], b"");
-        assert_eq!(
-            route_request(&backend, &token, missing_ui).await.status,
-            403
-        );
-        let wrong_ui = make_request("GET", "/?token=wrong", &[], b"");
-        assert_eq!(
-            route_request(&backend, &token, wrong_ui).await.status,
-            403
-        );
-        let valid_ui = make_request("GET", &format!("/?token={}", token), &[], b"");
-        let response = route_request(&backend, &token, valid_ui).await;
+        let root = make_request("GET", "/", &[], b"");
+        let response = route_request(&backend, &token, root).await;
         assert_eq!(response.status, 200);
         assert!(response.content_type.starts_with("text/html"));
-        assert_eq!(response.body, WEB_UI_HTML.as_bytes());
+        let html = String::from_utf8(response.body).expect("utf8 html");
+        assert!(html.contains(&format!(
+            "<meta name=\"fenxiang-token\" content=\"{}\">",
+            token
+        )));
+        assert!(!html.contains("__FENXIANG_TOKEN__"));
+
+        let index = make_request("GET", "/index.html", &[], b"");
+        let response = route_request(&backend, &token, index).await;
+        assert_eq!(response.status, 200);
+        assert!(response.content_type.starts_with("text/html"));
+        assert!(String::from_utf8(response.body)
+            .expect("utf8 html")
+            .contains(&token));
 
         let missing_api = make_request("GET", "/api/status", &[], b"");
         assert_eq!(
@@ -2048,7 +2040,7 @@ mod tests {
             temp_shared.to_string_lossy().into_owned(),
         );
         let started = start_web_ui(backend).expect("bind loopback");
-        assert!(started.url.starts_with("http://127.0.0.1:"));
+        assert_eq!(started.url, format!("http://127.0.0.1:{}/", started.port));
         let addr = SocketAddr::from(([127, 0, 0, 1], started.port));
 
         let mut stream = TcpStream::connect(addr).await.expect("connect");
@@ -2059,24 +2051,14 @@ mod tests {
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();
         let text = String::from_utf8_lossy(&response);
-        assert!(text.starts_with("HTTP/1.1 403 Forbidden\r\n"));
-
-        let mut stream = TcpStream::connect(addr).await.expect("connect");
-        stream
-            .write_all(
-                format!(
-                    "GET /?token={} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-                    started.token
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response).await.unwrap();
-        let text = String::from_utf8_lossy(&response);
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(text.contains("text/html"));
+        assert!(text.contains("Cache-Control: no-store\r\n"));
+        assert!(text.contains(&format!(
+            "<meta name=\"fenxiang-token\" content=\"{}\">",
+            started.token
+        )));
+        assert!(!text.contains("__FENXIANG_TOKEN__"));
 
         let mut stream = TcpStream::connect(addr).await.expect("connect");
         stream

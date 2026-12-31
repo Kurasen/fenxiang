@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="fenxiang-token" content="__FENXIANG_TOKEN__">
 <title>Fenxiang 设置</title>
 <style>
 :root {
@@ -444,7 +445,8 @@ button:disabled { opacity: .55; cursor: wait; }
 
 <script>
 (function () {
-  var TOKEN = new URLSearchParams(window.location.search).get('token') || '';
+  var tokenMeta = document.querySelector('meta[name="fenxiang-token"]');
+  var TOKEN = tokenMeta ? tokenMeta.content : '';
   var state = {
     formInitialized: false,
     feedbackTimer: 0,
