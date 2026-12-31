@@ -125,6 +125,30 @@ public sealed class MultiAdvHciAdvertiser : IBleAdvertiser
         }
     }
 
+    /// <summary>
+    /// Re-sends the idempotent <c>enable=true</c> vendor command for every
+    /// owned handle without tearing down handles or radio state.
+    /// </summary>
+    public bool TryKeepalive()
+    {
+        lock (_sync)
+        {
+            if (_disposed || !_started || _radio == IntPtr.Zero || _ownedInstances.Count == 0)
+                return false;
+
+            try
+            {
+                foreach (var id in _ownedInstances)
+                    SendMultiAdv(BuildEnablePayload(id, enable: true), "keepalive_enable");
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
     public void Stop()
     {
         lock (_sync)

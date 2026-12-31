@@ -137,6 +137,18 @@ public sealed class AdaptiveBleAdvertiser : IBleAdvertiser
         }
     }
 
+    /// <summary>
+    /// Delegates an in-place lightweight keepalive to the active backend.
+    /// </summary>
+    public bool TryKeepalive()
+    {
+        IBleAdvertiser? active;
+        lock (_sync)
+            active = _active;
+
+        return active?.TryKeepalive() ?? false;
+    }
+
     /// <summary>Stops the active backend; safe to call repeatedly.</summary>
     public void Stop()
     {

@@ -144,6 +144,31 @@ public sealed class WinRtBleAdvertiser : IBleAdvertiser
         }
     }
 
+    /// <summary>
+    /// Checks whether the primary WinRT publisher is still alive (not aborted
+    /// or stopped). Returns <c>false</c> to trigger a full restart otherwise.
+    /// </summary>
+    public bool TryKeepalive()
+    {
+        lock (_sync)
+        {
+            if (_disposed || !_started || _publishers.Count == 0)
+                return false;
+
+            try
+            {
+                var status = _publishers[0].Status;
+                return status is not (
+                    BluetoothLEAdvertisementPublisherStatus.Aborted
+                    or BluetoothLEAdvertisementPublisherStatus.Stopped);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
     /// <summary>Stops and releases every publisher this object started.</summary>
     public void Stop()
     {

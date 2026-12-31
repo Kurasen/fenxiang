@@ -40,7 +40,7 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
     private static readonly TimeSpan PreviewWaitTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan GoIdleTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan PostTransferGoGrace = TimeSpan.FromSeconds(4);
-    private static readonly TimeSpan AdvertisingKeepaliveInterval = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan AdvertisingKeepaliveInterval = TimeSpan.FromSeconds(45);
     private const int DtcpReadTimeoutMs = 60000;
     private const int DfileReadTimeoutMs = 60000;
 
@@ -1467,10 +1467,14 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
                     if (!_running || _disposed || _lastAdvConfig is null || GetActiveBatch() is not null)
                         continue;
 
+                    if (_advertiser is not null && _advertiser.TryKeepalive())
+                        continue;
+
                     try { _advertiser?.Dispose(); } catch { }
                     var next = new AdaptiveBleAdvertiser();
                     next.Start(_lastAdvConfig);
                     _advertiser = next;
+                    StartupLog.Write("rx_adv_keepalive_rebuilt");
                 }
                 catch
                 {
@@ -1499,6 +1503,13 @@ public sealed class ShareReceiveEngine : IAsyncDisposable, IDisposable
             {
                 if (!_running || _disposed || _lastAdvConfig is null)
                     return;
+
+                if (_advertiser is not null && _advertiser.TryKeepalive())
+                {
+                    StartupLog.Write("rx_adv_refreshed");
+                    return;
+                }
+
                 try { _advertiser?.Dispose(); } catch { }
                 var next = new AdaptiveBleAdvertiser();
                 next.Start(_lastAdvConfig);

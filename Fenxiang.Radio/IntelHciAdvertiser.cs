@@ -174,6 +174,32 @@ public sealed class IntelHciAdvertiser : IBleAdvertiser
     }
 
     /// <summary>
+    /// Re-sends the idempotent <c>Enable(true)</c> command for every owned
+    /// handle without tearing down handles or radio state. Returns <c>false</c>
+    /// if the controller cleared a handle or the radio is no longer valid so
+    /// the caller can perform a full restart.
+    /// </summary>
+    public bool TryKeepalive()
+    {
+        lock (_sync)
+        {
+            if (_disposed || !_started || _radio == IntPtr.Zero || _ownedInstances.Count == 0)
+                return false;
+
+            try
+            {
+                foreach (var id in _ownedInstances)
+                    Send(Enable(id, true));
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
     /// Disables and removes every instance this object successfully created,
     /// closes the radio/find handles, and restores the process token privilege.
     /// Safe to call repeatedly.

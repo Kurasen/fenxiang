@@ -19,4 +19,11 @@ public interface IBleAdvertiser : IDisposable
 
     /// <summary>Stops advertising and releases the backend's radio resources.</summary>
     void Stop();
+
+    /// <summary>
+    /// Performs a lightweight in-place keepalive without tearing down handles
+    /// or radio state. Returns <c>true</c> if advertising was refreshed in
+    /// place; <c>false</c> signals the caller to perform a full restart.
+    /// </summary>
+    bool TryKeepalive() => false;
 }
