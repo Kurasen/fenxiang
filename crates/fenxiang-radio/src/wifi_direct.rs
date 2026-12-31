@@ -19,6 +19,11 @@ use windows::Devices::WiFiDirect::{
     WiFiDirectAdvertisementPublisherStatusChangedEventArgs,
 };
 use windows::Foundation::TypedEventHandler;
+use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation};
+use windows::Networking::NetworkOperators::{
+    NetworkOperatorTetheringAccessPointConfiguration, NetworkOperatorTetheringManager,
+    TetheringCapability, TetheringOperationStatus, TetheringOperationalState, TetheringWiFiBand,
+};
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
@@ -28,6 +33,8 @@ use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 
+use crate::error::{describe_hresult, RadioError, RadioFailureReason};
+use crate::network_profile::is_wwan_profile_values;
 use crate::{hresult_of, init_winrt, win32_of, ProbeFailure, ProbeResult};
 
 pub const GO_IPV4: &str = "192.168.137.1";
@@ -510,6 +517,554 @@ pub async fn run_wifi_direct_probe() -> ProbeResult {
     }
     result.elapsed_ms = start.elapsed().as_millis() as u64;
     result
+}
+
+const TETHERING_FALLBACK_DELAY: Duration = Duration::from_millis(1200);
+const TETHERING_STOP_WAIT: Duration = Duration::from_millis(2000);
+const TETHERING_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const IF_TYPE_IEEE80211: u32 = 71;
+
+/// Computes the 5 GHz tethering attempt budget: half the overall timeout,
+/// clamped to 2..8 seconds (mirrors `WifiDirectGoHost.StartAsync`).
+pub fn tethering_budget(timeout: Duration) -> Duration {
+    let half = timeout / 2;
+    half.clamp(Duration::from_secs(2), Duration::from_secs(8))
+}
+
+/// Computes a plain randomized hotspot SSID (`Fenxiang-XXXXXX`). Windows
+/// mobile hotspot rejects a `DIRECT-` SSID with error 31.
+pub fn generate_tethering_ssid() -> String {
+    let mut random = [0u8; 3];
+    fill_random(&mut random);
+    let mut out = String::from("Fenxiang-");
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for b in random {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0F) as usize] as char);
+    }
+    out
+}
+
+pub fn is_printable_ascii_bytes(value: &[u8]) -> bool {
+    if !(8..=63).contains(&value.len()) {
+        return false;
+    }
+    value.iter().all(|&b| (0x20..=0x7E).contains(&b))
+}
+
+struct TetheringSession {
+    manager: NetworkOperatorTetheringManager,
+    original_ssid: String,
+    original_passphrase: String,
+    original_band: TetheringWiFiBand,
+}
+
+impl Drop for TetheringSession {
+    fn drop(&mut self) {
+        stop_tethering_best_effort(&self.manager);
+        try_restore_tethering_configuration(
+            &self.manager,
+            &self.original_ssid,
+            &self.original_passphrase,
+            self.original_band,
+        );
+    }
+}
+
+fn stop_tethering_best_effort(manager: &NetworkOperatorTetheringManager) {
+    let started = Instant::now();
+    let window = TETHERING_STOP_WAIT * 2;
+    while started.elapsed() < window {
+        let state = match manager.TetheringOperationalState() {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        if state == TetheringOperationalState::Off {
+            return;
+        }
+        if state == TetheringOperationalState::InTransition {
+            std::thread::sleep(Duration::from_millis(150));
+            continue;
+        }
+        let _ = manager.StopTetheringAsync().and_then(|op| op.join());
+        if started.elapsed() >= window {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn try_restore_tethering_configuration(
+    manager: &NetworkOperatorTetheringManager,
+    ssid: &str,
+    passphrase: &str,
+    band: TetheringWiFiBand,
+) {
+    if ssid.is_empty() || passphrase.is_empty() {
+        return;
+    }
+    let attempt = (|| -> windows::core::Result<()> {
+        let restore = NetworkOperatorTetheringAccessPointConfiguration::new()?;
+        restore.SetSsid(&HSTRING::from(ssid))?;
+        restore.SetPassphrase(&HSTRING::from(passphrase))?;
+        restore.SetBand(band)?;
+        manager.ConfigureAccessPointAsync(&restore)?.join()
+    })();
+    let _ = attempt;
+}
+
+fn try_select_tethering_profile() -> Option<windows::Networking::Connectivity::ConnectionProfile> {
+    let mut candidates = Vec::new();
+    if let Ok(internet) = NetworkInformation::GetInternetConnectionProfile() {
+        candidates.push(internet);
+    }
+    if let Ok(profiles) = NetworkInformation::GetConnectionProfiles() {
+        for candidate in profiles.into_iter() {
+            candidates.push(candidate);
+        }
+    }
+
+    for profile in candidates {
+        let is_wwan = profile.IsWwanConnectionProfile().unwrap_or(false);
+        let iana = profile
+            .NetworkAdapter()
+            .ok()
+            .and_then(|adapter| adapter.IanaInterfaceType().ok());
+        if is_wwan_profile_values(is_wwan, iana) {
+            continue;
+        }
+        match profile.IsWlanConnectionProfile() {
+            Ok(true) | Err(_) => continue,
+            Ok(false) => {}
+        }
+        match profile.GetNetworkConnectivityLevel() {
+            Ok(NetworkConnectivityLevel::None) | Err(_) => continue,
+            Ok(_) => {}
+        }
+        match NetworkOperatorTetheringManager::GetTetheringCapabilityFromConnectionProfile(&profile) {
+            Ok(capability) if capability == TetheringCapability::Enabled => return Some(profile),
+            _ => continue,
+        }
+    }
+    None
+}
+
+unsafe fn is_external_wifi_connected() -> bool {
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 15 * 1024;
+    let mut buffer: Vec<u64> = Vec::new();
+    let mut attempts = 0;
+
+    loop {
+        let words = ((size as usize) + 7) / 8;
+        if buffer.len() < words {
+            buffer.resize(words, 0);
+        }
+        let ret = GetAdaptersAddresses(
+            AF_INET.0 as u32,
+            flags,
+            None,
+            Some(buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
+            &mut size,
+        );
+        if ret == NO_ERROR.0 {
+            break;
+        }
+        if ret == ERROR_BUFFER_OVERFLOW.0 && attempts < 4 {
+            attempts += 1;
+            continue;
+        }
+        return false;
+    }
+
+    let mut current = buffer.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !current.is_null() {
+        let adapter = &*current;
+        current = adapter.Next;
+        if adapter.OperStatus != IfOperStatusUp || adapter.IfType != IF_TYPE_IEEE80211 {
+            continue;
+        }
+        let description = adapter.Description.to_string().unwrap_or_default().to_lowercase();
+        if description.contains("wi-fi direct") || description.contains("virtual") {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+fn read_legacy_credentials(ssid: &str, passphrase: &str) -> Option<WifiDirectGoCredentials> {
+    if !is_printable_ascii_bytes(passphrase.as_bytes()) {
+        return None;
+    }
+    let mac = unsafe { find_go_adapter_mac() }?;
+    WifiDirectGoCredentials::new(mac, ssid, passphrase, GO_IPV4, GO_CHANNEL).ok()
+}
+
+fn read_tethering_credentials(ssid: &str, passphrase: &str) -> Option<WifiDirectGoCredentials> {
+    if !is_printable_ascii_bytes(passphrase.as_bytes()) {
+        return None;
+    }
+    let mac = unsafe { find_go_adapter_mac() }?;
+    WifiDirectGoCredentials::new(mac, ssid, passphrase, GO_IPV4, GO_CHANNEL).ok()
+}
+
+fn format_seconds(value: f64) -> String {
+    let formatted = format!("{:.3}", value);
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+struct GoHostState {
+    publisher: Option<WifiDirectPublisher>,
+    tethering: Option<TetheringSession>,
+    tethering_start_requested: bool,
+    start_attempted: bool,
+    starting: bool,
+    running: bool,
+    stopping: bool,
+    disposed: bool,
+    active_backend: &'static str,
+}
+
+/// Starts a Group Owner entirely in memory using 5 GHz Windows tethering first
+/// (when no external Wi-Fi is connected) and the Wi-Fi Direct autonomous GO
+/// publisher as fallback.
+pub struct WifiDirectGoHost {
+    state: std::sync::Mutex<GoHostState>,
+}
+
+impl Default for WifiDirectGoHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WifiDirectGoHost {
+    pub fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(GoHostState {
+                publisher: None,
+                tethering: None,
+                tethering_start_requested: false,
+                start_attempted: false,
+                starting: false,
+                running: false,
+                stopping: false,
+                disposed: false,
+                active_backend: "none",
+            }),
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.state.lock().map(|s| s.running).unwrap_or(false)
+    }
+
+    /// Backend that produced the active credentials: `"none"`,
+    /// `"tethering_5ghz"` or `"wifidirect_legacy"`.
+    pub fn active_backend(&self) -> String {
+        self.state
+            .lock()
+            .map(|s| s.active_backend.to_string())
+            .unwrap_or_else(|_| "none".to_string())
+    }
+
+    pub async fn start_async(&mut self, timeout: Duration) -> Result<WifiDirectGoCredentials, RadioError> {
+        if timeout.is_zero() {
+            return Err(RadioError::invalid_configuration(
+                "Start-up timeout must be positive.",
+            ));
+        }
+        init_winrt().map_err(|e| {
+            RadioError::new(
+                RadioFailureReason::WifiDirectFailed,
+                format!(
+                    "Wi-Fi Direct GO start-up failed ({}).",
+                    describe_hresult("Exception", hresult_of(&e))
+                ),
+            )
+        })?;
+
+        {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| RadioError::wifi_direct_failed("Wi-Fi Direct GO state poisoned."))?;
+            if state.disposed {
+                return Err(RadioError::invalid_configuration(
+                    "WifiDirectGoHost was disposed.",
+                ));
+            }
+            if state.publisher.is_some() || state.tethering.is_some() || state.starting {
+                return Err(RadioError::invalid_configuration(
+                    "The Wi-Fi Direct GO host is already running.",
+                ));
+            }
+            state.running = false;
+            state.stopping = false;
+            state.start_attempted = false;
+            state.tethering_start_requested = false;
+            state.starting = true;
+            state.active_backend = "none";
+        }
+
+        let result = self.start_inner(timeout).await;
+        if result.is_err() {
+            self.stop();
+        }
+        result
+    }
+
+    async fn start_inner(&mut self, timeout: Duration) -> Result<WifiDirectGoCredentials, RadioError> {
+        if !unsafe { is_external_wifi_connected() } {
+            let budget = tethering_budget(timeout);
+            if let Some(credentials) = self.try_start_tethering_5ghz(budget).await {
+                return Ok(credentials);
+            }
+            let start_requested = self
+                .state
+                .lock()
+                .map(|s| s.tethering_start_requested)
+                .unwrap_or(false);
+            if start_requested {
+                tokio::time::sleep(TETHERING_FALLBACK_DELAY).await;
+            }
+        }
+        self.start_legacy(timeout).await
+    }
+
+    async fn try_start_tethering_5ghz(
+        &mut self,
+        budget: Duration,
+    ) -> Option<WifiDirectGoCredentials> {
+        if budget.is_zero() {
+            return None;
+        }
+        let profile = try_select_tethering_profile()?;
+        let manager = NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile).ok()?;
+        if manager.TetheringOperationalState().ok()? == TetheringOperationalState::On {
+            return None;
+        }
+        let original = manager.GetCurrentAccessPointConfiguration().ok()?;
+        if !original.IsBandSupported(TetheringWiFiBand::FiveGigahertz).ok()? {
+            return None;
+        }
+        let original_ssid = original.Ssid().ok()?.to_string_lossy().to_string();
+        let original_passphrase = original.Passphrase().ok()?.to_string_lossy().to_string();
+        let original_band = original.Band().ok()?;
+
+        let ssid = generate_tethering_ssid();
+        let passphrase = generate_passphrase();
+        let configuration = NetworkOperatorTetheringAccessPointConfiguration::new().ok()?;
+        configuration.SetSsid(&HSTRING::from(ssid.as_str())).ok()?;
+        configuration
+            .SetPassphrase(&HSTRING::from(passphrase.as_str()))
+            .ok()?;
+        configuration.SetBand(TetheringWiFiBand::FiveGigahertz).ok()?;
+        manager
+            .ConfigureAccessPointAsync(&configuration)
+            .ok()?
+            .join()
+            .ok()?;
+
+        if let Ok(mut state) = self.state.lock() {
+            state.tethering_start_requested = true;
+        }
+        let session = TetheringSession {
+            manager: manager.clone(),
+            original_ssid,
+            original_passphrase,
+            original_band,
+        };
+
+        let start_result = manager.StartTetheringAsync().ok()?.join().ok()?;
+        if start_result.Status().ok()? != TetheringOperationStatus::Success {
+            return None;
+        }
+
+        let started = Instant::now();
+        loop {
+            if let Some(credentials) = read_tethering_credentials(&ssid, &passphrase) {
+                if let Ok(mut state) = self.state.lock() {
+                    state.tethering = Some(session);
+                    state.running = true;
+                    state.active_backend = "tethering_5ghz";
+                    state.starting = false;
+                }
+                return Some(credentials);
+            }
+            let remaining = budget.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return None;
+            }
+            let delay = remaining.min(TETHERING_POLL_INTERVAL);
+            tokio::time::sleep(delay).await;
+        }
+    }
+
+    async fn start_legacy(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<WifiDirectGoCredentials, RadioError> {
+        let ssid = generate_ssid();
+        let passphrase = generate_passphrase();
+        let publisher = WifiDirectPublisher::create(&ssid, &passphrase).map_err(|e| {
+            RadioError::new(
+                RadioFailureReason::WifiDirectFailed,
+                format!(
+                    "The Wi-Fi Direct publisher could not be configured ({}).",
+                    describe_hresult("Exception", hresult_of(&e))
+                ),
+            )
+        })?;
+        if let Err(e) = publisher.start() {
+            let _ = publisher.inner.Stop();
+            return Err(RadioError::new(
+                RadioFailureReason::WifiDirectFailed,
+                format!(
+                    "The Wi-Fi Direct publisher could not be configured ({}).",
+                    describe_hresult("Exception", hresult_of(&e))
+                ),
+            ));
+        }
+
+        {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| RadioError::wifi_direct_failed("Wi-Fi Direct GO state poisoned."))?;
+            state.publisher = Some(publisher);
+            state.start_attempted = true;
+            state.starting = false;
+            state.running = false;
+            state.stopping = false;
+            state.active_backend = "none";
+        }
+
+        let started = Instant::now();
+        loop {
+            if started.elapsed() >= timeout {
+                return Err(RadioError::timeout(format!(
+                    "Wi-Fi Direct GO did not publish {} within {} s.",
+                    GO_IPV4,
+                    format_seconds(timeout.as_secs_f64())
+                )));
+            }
+
+            let (status, last_error) = {
+                let state = self.state.lock().map_err(|_| {
+                    RadioError::wifi_direct_failed("Wi-Fi Direct GO state poisoned.")
+                })?;
+                let publisher = state.publisher.as_ref().ok_or_else(|| {
+                    RadioError::wifi_direct_failed("The Wi-Fi Direct publisher was stopped.")
+                })?;
+                let status = publisher.status().map_err(|e| {
+                    RadioError::new(
+                        RadioFailureReason::WifiDirectFailed,
+                        format!(
+                            "Wi-Fi Direct GO start-up failed ({}).",
+                            describe_hresult("Exception", hresult_of(&e))
+                        ),
+                    )
+                })?;
+                (status, publisher.last_error())
+            };
+
+            if status == WiFiDirectAdvertisementPublisherStatus::Aborted {
+                let error = last_error
+                    .map(|code| code.to_string())
+                    .unwrap_or_else(|| "unknown".to_string());
+                return Err(RadioError::wifi_direct_failed(format!(
+                    "The Wi-Fi Direct publisher aborted ({}).",
+                    error
+                )));
+            }
+
+            if status == WiFiDirectAdvertisementPublisherStatus::Started {
+                if let Some(credentials) = read_legacy_credentials(&ssid, &passphrase) {
+                    if let Ok(mut state) = self.state.lock() {
+                        state.running = true;
+                        state.active_backend = "wifidirect_legacy";
+                    }
+                    return Ok(credentials);
+                }
+            }
+
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                continue;
+            }
+            tokio::time::sleep(remaining.min(TETHERING_POLL_INTERVAL)).await;
+        }
+    }
+
+    /// Stops the active backend, waits briefly for the publisher transition,
+    /// detaches the status handler, and cleans up tethering. Safe to repeat.
+    pub fn stop(&mut self) {
+        let (publisher, tethering, start_attempted) = match self.state.lock() {
+            Ok(mut state) => {
+                let publisher = state.publisher.take();
+                let tethering = state.tethering.take();
+                let start_attempted = state.start_attempted;
+                state.tethering_start_requested = false;
+                state.start_attempted = false;
+                state.starting = false;
+                state.running = false;
+                state.stopping = true;
+                state.active_backend = "none";
+                (publisher, tethering, start_attempted)
+            }
+            Err(_) => return,
+        };
+
+        // TetheringSession's Drop stops and restores the original configuration.
+        drop(tethering);
+
+        if let Some(publisher) = publisher {
+            if start_attempted {
+                let _ = publisher.inner.Stop();
+            }
+            let wait = Instant::now();
+            while wait.elapsed() < STOP_TIMEOUT {
+                match publisher.status() {
+                    Ok(status)
+                        if status == WiFiDirectAdvertisementPublisherStatus::Stopped
+                            || status == WiFiDirectAdvertisementPublisherStatus::Aborted =>
+                    {
+                        break;
+                    }
+                    Err(_) => break,
+                    Ok(_) => {}
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            // Drop detaches StatusChanged and calls Stop() one last time.
+        }
+    }
+
+    pub fn dispose(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.disposed {
+                return;
+            }
+            state.disposed = true;
+        }
+        self.stop();
+    }
+}
+
+impl Drop for WifiDirectGoHost {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.disposed = true;
+        }
+        self.stop();
+    }
 }
 
 #[cfg(test)]

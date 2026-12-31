@@ -1,14 +1,20 @@
-//! Windows RF proof-of-concept crate for the Fenxiang Rust rewrite.
-//!
-//! This crate intentionally contains only read-only / probe oriented code:
-//! - `hci_probe`: read-only Bluetooth vendor command probing via
-//!   `IOCTL_BTH_HCI_VENDOR_COMMAND` (0x410050).
-//! - `ble_advertiser`: WinRT `BluetoothLEAdvertisementPublisher` probe.
-//! - `wifi_direct`: WinRT `WiFiDirectAdvertisementPublisher` autonomous GO probe.
+//! Windows RF layer for the Fenxiang Rust rewrite: BLE advertising/scanner/
+//! GATT, Wi-Fi Direct GO host, and the Stage 1 radio probes.
 
+pub mod adaptive_ble;
 pub mod ble_advertiser;
+pub mod ble_gatt_client;
+pub mod ble_gatt_server;
+pub mod ble_scanner;
+pub mod bluetooth_adapter;
+pub mod error;
 pub mod hci_probe;
+pub mod intel_hci;
+pub mod multi_adv_hci;
+pub mod network_profile;
 pub mod wifi_direct;
+
+pub use error::{RadioError, RadioFailureReason};
 
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 

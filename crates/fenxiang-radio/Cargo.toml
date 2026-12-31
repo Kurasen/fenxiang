@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+fenxiang-core = { path = "../fenxiang-core" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 windows = { version = "0.101", features = [
     "Win32_Foundation",
@@ -17,9 +18,14 @@ windows = { version = "0.101", features = [
     "Win32_Networking_WinSock",
     "Devices_Bluetooth",
     "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Devices_Radios",
     "Devices_WiFiDirect",
     "Foundation",
     "Storage_Streams",
+    "Networking_Connectivity",
+    "Networking_NetworkOperators",
     "Win32_System_WinRT",
     "Security_Credentials",
 ] }
