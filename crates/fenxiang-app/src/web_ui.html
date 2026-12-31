@@ -1,0 +1,796 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fenxiang 设置</title>
+<style>
+:root {
+  --bg: #f4f6f9;
+  --card: #ffffff;
+  --text: #1d2430;
+  --muted: #6b7686;
+  --line: #e3e8ef;
+  --accent: #2364d2;
+  --accent-dark: #1a4fae;
+  --ok: #1e9b62;
+  --warn: #c9821a;
+  --danger: #c93a3a;
+  --radius: 14px;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: linear-gradient(180deg, #eef3fa 0, var(--bg) 260px);
+  color: var(--text);
+  font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.page {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px 16px 72px;
+}
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.logo {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #2a6be0, #5b9bff);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 18px;
+  box-shadow: 0 6px 16px rgba(35, 100, 210, .22);
+}
+.brand h1 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: .5px;
+}
+.brand p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.top-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: #eaf1ff;
+  color: var(--accent-dark);
+  font-size: 12px;
+  font-weight: 600;
+}
+.badge.local { background: #fff3df; color: #8f5a06; }
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #b9c2cf;
+  display: inline-block;
+}
+.dot.ok { background: var(--ok); box-shadow: 0 0 0 4px rgba(30, 155, 98, .14); }
+.dot.warn { background: var(--warn); box-shadow: 0 0 0 4px rgba(201, 130, 26, .14); }
+.dot.err { background: var(--danger); box-shadow: 0 0 0 4px rgba(201, 58, 58, .14); }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px;
+  box-shadow: 0 4px 18px rgba(24, 39, 75, .05);
+}
+.card.wide { grid-column: 1 / -1; }
+.card h2 {
+  margin: 0 0 14px;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.card h2 span.hint {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--muted);
+}
+.kv {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr);
+  row-gap: 10px;
+  column-gap: 12px;
+  margin: 0;
+}
+.kv dt { color: var(--muted); }
+.kv dd {
+  margin: 0;
+  word-break: break-all;
+  font-weight: 500;
+}
+.traffic {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 14px;
+}
+.traffic .metric {
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: #f7f9fc;
+  border: 1px solid var(--line);
+}
+.traffic .metric span {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.traffic .metric strong {
+  font-size: 16px;
+}
+.form-row {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.form-row label { color: var(--muted); }
+.input-group {
+  display: flex;
+  gap: 8px;
+}
+input[type="text"], textarea {
+  width: 100%;
+  border: 1px solid #cfd7e3;
+  border-radius: 9px;
+  padding: 9px 11px;
+  font: inherit;
+  color: var(--text);
+  background: #fff;
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+input[type="text"]:focus, textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(35, 100, 210, .12);
+}
+textarea { min-height: 92px; resize: vertical; font-family: Consolas, monospace; font-size: 12px; }
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px dashed var(--line);
+}
+.switch-row:first-of-type { border-top: 0; }
+.switch-row .desc { color: var(--muted); font-size: 12px; }
+.switch {
+  appearance: none;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  background: #cdd5e1;
+  position: relative;
+  cursor: pointer;
+  flex: none;
+  transition: background .15s;
+  border: 0;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .2);
+  transition: transform .15s;
+}
+.switch:checked { background: var(--accent); }
+.switch:checked::after { transform: translateX(20px); }
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+button {
+  border: 0;
+  border-radius: 9px;
+  padding: 9px 14px;
+  font: inherit;
+  cursor: pointer;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  transition: background .15s, opacity .15s;
+}
+button:hover { background: var(--accent-dark); }
+button.secondary {
+  background: #eef2f8;
+  color: var(--text);
+}
+button.secondary:hover { background: #e2e9f3; }
+button.danger { background: #fbeaea; color: #a92626; }
+button.danger:hover { background: #f5d8d8; }
+button:disabled { opacity: .55; cursor: wait; }
+.mono { font-family: Consolas, monospace; font-size: 12px; }
+.key-grid { display: grid; gap: 10px; }
+.key-grid .field-label { color: var(--muted); font-size: 12px; margin-bottom: 4px; display: block; }
+.modem-pin { display: flex; gap: 8px; }
+.modem-pin input { max-width: 170px; }
+.feedback {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%) translateY(20px);
+  max-width: min(620px, calc(100vw - 32px));
+  padding: 11px 16px;
+  border-radius: 11px;
+  background: #1f2937;
+  color: #fff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .22);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .2s, transform .2s;
+  font-size: 13px;
+  z-index: 20;
+}
+.feedback.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.feedback.error { background: #9f2f2f; }
+.feedback.ok { background: #176b4b; }
+.feedback.warn { background: #8a5a0d; }
+.warning-list { margin: 8px 0 0; padding-left: 18px; color: #8a5a0d; font-size: 12px; }
+.update-result {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f7f9fc;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  display: none;
+}
+.update-result.show { display: block; }
+@media (max-width: 760px) {
+  .grid { grid-template-columns: 1fr; }
+  .form-row { grid-template-columns: 1fr; }
+  .kv { grid-template-columns: 84px minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div class="brand">
+      <div class="logo">彡</div>
+      <div>
+        <h1>Fenxiang 设置</h1>
+        <p>本地离线设置页 · 仅监听回环地址</p>
+      </div>
+    </div>
+    <div class="top-right">
+      <span class="badge" id="sourceBadge"><span class="dot" id="statusDot"></span><span id="sourceText">正在读取状态</span></span>
+      <span class="badge" id="versionBadge">v-</span>
+      <button class="secondary" id="refreshBtn" type="button">刷新状态</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <section class="card wide">
+      <h2>当前状态 <span class="hint" id="statusUpdated">自动每 3 秒刷新</span></h2>
+      <dl class="kv">
+        <dt>设备名称</dt><dd id="deviceNameValue">-</dd>
+        <dt>后台服务</dt><dd id="serviceValue">-</dd>
+        <dt>密钥状态</dt><dd id="keyValue">-</dd>
+        <dt>接收目录</dt><dd id="saveDirValue" class="mono">-</dd>
+        <dt>通信共享</dt><dd id="modemValue">-</dd>
+      </dl>
+      <div class="traffic">
+        <div class="metric"><span>累计接收流量</span><strong id="rxValue">0 B</strong></div>
+        <div class="metric"><span>累计发送流量</span><strong id="txValue">0 B</strong></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>基本设置</h2>
+      <div class="form-row">
+        <label for="deviceNameInput">设备名称</label>
+        <input id="deviceNameInput" type="text" maxlength="24" placeholder="显示给附近设备的名称">
+      </div>
+      <div class="form-row">
+        <label for="saveDirInput">接收目录</label>
+        <div class="input-group">
+          <input id="saveDirInput" type="text" placeholder="选择文件保存位置">
+          <button class="secondary" id="pickFolderBtn" type="button">选择目录</button>
+        </div>
+      </div>
+      <div class="switch-row">
+        <div>
+          <div>开机自启动</div>
+          <div class="desc">登录 Windows 后自动启动托盘</div>
+        </div>
+        <input class="switch" id="autoStartInput" type="checkbox">
+      </div>
+      <div class="switch-row">
+        <div>
+          <div>右键菜单发送</div>
+          <div class="desc">在资源管理器文件右键菜单显示“发送”</div>
+        </div>
+        <input class="switch" id="contextMenuInput" type="checkbox">
+      </div>
+      <div class="switch-row">
+        <div>
+          <div>单广播优先局域网</div>
+          <div class="desc">局域网可用时暂停低功耗蓝牙接收广播</div>
+        </div>
+        <input class="switch" id="singleBroadcastInput" type="checkbox">
+      </div>
+      <div class="actions">
+        <button id="saveSettingsBtn" type="button">保存设置</button>
+        <button class="secondary" id="openReceiveDirBtn" type="button">打开接收文件夹</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>文件发送</h2>
+      <p style="color: var(--muted); margin-top: 0;">选择多个文件后交给后台服务或本地发送引擎处理。</p>
+      <div class="actions">
+        <button id="sendFilesBtn" type="button">发送文件…</button>
+      </div>
+
+      <h2 style="margin-top: 20px;">密钥配置</h2>
+      <div class="key-grid">
+        <div>
+          <span class="field-label">密钥文件路径（.key）</span>
+          <input id="keyPathInput" type="text" placeholder="例如已导入的密钥文件路径">
+        </div>
+        <div>
+          <span class="field-label">或粘贴密钥文件内容</span>
+          <textarea id="keyContentInput" spellcheck="false" placeholder="粘贴 [Nearby] 密钥内容"></textarea>
+        </div>
+        <div class="actions">
+          <button id="importKeyBtn" type="button">导入密钥</button>
+        </div>
+        <div>
+          <span class="field-label">从目录或安装包提取</span>
+          <div class="input-group">
+            <input id="extractKeyInput" type="text" placeholder="解压目录或安装包路径">
+            <button class="secondary" id="extractKeyBtn" type="button">提取密钥</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="modem">
+      <h2>通信共享 <span class="hint" id="modemStateHint">-</span></h2>
+      <dl class="kv">
+        <dt>当前状态</dt><dd id="modemStateValue">-</dd>
+        <dt>绑定状态</dt><dd id="modemBoundValue">-</dd>
+        <dt>传输模式</dt><dd id="modemTransportValue">-</dd>
+        <dt>MTU</dt><dd id="modemMtuValue">-</dd>
+        <dt>提示</dt><dd id="modemMessageValue">-</dd>
+      </dl>
+      <div class="key-grid" style="margin-top: 14px;">
+        <div class="modem-pin">
+          <input id="modemPinInput" type="text" inputmode="numeric" maxlength="6" placeholder="6 位连接码">
+          <button class="secondary" id="modemBindStartBtn" type="button">发起绑定</button>
+          <button id="modemBindPinBtn" type="button">提交连接码</button>
+        </div>
+        <div class="actions">
+          <button id="modemConnectBtn" type="button">开启通信共享</button>
+          <button class="secondary" id="modemDisconnectBtn" type="button">断开共享</button>
+          <button class="danger" id="modemUnbindBtn" type="button">解除绑定</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>后台服务与日志</h2>
+      <p style="color: var(--muted); margin-top: 0;">服务管理操作可能需要管理员权限。</p>
+      <div class="actions">
+        <button id="serviceInstallBtn" type="button">安装并启动</button>
+        <button class="secondary" id="serviceStartBtn" type="button">启动</button>
+        <button class="secondary" id="serviceStopBtn" type="button">停止</button>
+        <button class="danger" id="serviceUninstallBtn" type="button">卸载服务</button>
+      </div>
+      <div class="actions" style="margin-top: 16px;">
+        <button class="danger" id="clearLogsBtn" type="button">清理日志</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>版本更新</h2>
+      <p style="color: var(--muted); margin-top: 0;">检查 GitHub 正式发布版本，不会自动安装。</p>
+      <div class="actions">
+        <button id="checkUpdateBtn" type="button">检查更新</button>
+        <button class="secondary" id="openReleaseBtn" type="button" style="display: none;">打开下载页面</button>
+      </div>
+      <div class="update-result" id="updateResult"></div>
+    </section>
+  </div>
+</div>
+
+<div class="feedback" id="feedbackBox" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  var TOKEN = new URLSearchParams(window.location.search).get('token') || '';
+  var state = {
+    formInitialized: false,
+    feedbackTimer: 0,
+    lastStatus: null,
+    updateUrl: ''
+  };
+
+  function byId(id) { return document.getElementById(id); }
+
+  function feedback(message, kind) {
+    var box = byId('feedbackBox');
+    box.textContent = message || '';
+    box.className = 'feedback show' + (kind ? ' ' + kind : '');
+    if (state.feedbackTimer) { clearTimeout(state.feedbackTimer); }
+    state.feedbackTimer = setTimeout(function () {
+      box.className = 'feedback';
+    }, 4200);
+  }
+
+  function api(path, options) {
+    options = options || {};
+    if (!TOKEN) {
+      return Promise.reject(new Error('缺少访问令牌，请从托盘右键菜单重新打开设置页。'));
+    }
+    var headers = { 'X-Fenxiang-Token': TOKEN };
+    var init = { method: options.method || 'GET', headers: headers };
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(options.body);
+    }
+    return fetch(path, init).then(function (res) {
+      return res.text().then(function (text) {
+        var data = {};
+        try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { ok: false, error: text || ('HTTP ' + res.status) }; }
+        if (res.status === 403) {
+          throw new Error('访问被拒绝，令牌无效或已过期。');
+        }
+        if (!res.ok) {
+          throw new Error(data.error || ('请求失败：HTTP ' + res.status));
+        }
+        return data;
+      });
+    });
+  }
+
+  function setButtonBusy(btn, busy) {
+    if (btn) { btn.disabled = !!busy; }
+  }
+
+  function runAction(btn, task) {
+    setButtonBusy(btn, true);
+    return task().catch(function (err) {
+      feedback(err.message || String(err), 'error');
+    }).finally(function () {
+      setButtonBusy(btn, false);
+    });
+  }
+
+  function modemStateText(modem) {
+    if (!modem) { return '未知'; }
+    var map = {
+      'connected': '已连接',
+      'connecting': '正在连接',
+      'binding': '正在处理',
+      'awaiting_pin': '等待连接码',
+      'disconnecting': '正在断开',
+      'idle': modem.bound ? '已绑定，未连接' : '未绑定',
+      'error': '出错'
+    };
+    return map[modem.state] || modem.state || '空闲';
+  }
+
+  function serviceStateText(status) {
+    if (status.serviceConnected) {
+      return status.serviceRunning ? '后台服务运行中' : '后台服务已连接（未运行接收）';
+    }
+    var map = {
+      'running': '后台服务运行中',
+      'start_pending': '后台服务启动中',
+      'stop_pending': '后台服务停止中',
+      'stopped': '后台服务已停止',
+      'not_installed': '后台服务未安装',
+      'unknown': '后台服务状态未知'
+    };
+    return map[status.serviceState] || status.serviceState || '未知';
+  }
+
+  function renderStatus(s) {
+    state.lastStatus = s;
+    byId('versionBadge').textContent = s.version || 'v-';
+    byId('deviceNameValue').textContent = s.deviceName || '-';
+    byId('serviceValue').textContent = serviceStateText(s) + (s.serviceStatusText ? ' · ' + s.serviceStatusText : '');
+    byId('keyValue').textContent = s.hasKey ? '已就绪' : '未配置';
+    byId('saveDirValue').textContent = s.saveDirectory || '-';
+
+    var dot = byId('statusDot');
+    var sourceBadge = byId('sourceBadge');
+    if (s.serviceConnected) {
+      dot.className = 'dot ok';
+      sourceBadge.className = 'badge';
+      byId('sourceText').textContent = '服务模式';
+    } else if (s.serviceState === 'running' || s.serviceState === 'start_pending') {
+      dot.className = 'dot warn';
+      sourceBadge.className = 'badge';
+      byId('sourceText').textContent = '本地模式';
+    } else {
+      dot.className = 'dot warn';
+      sourceBadge.className = 'badge local';
+      byId('sourceText').textContent = '本地模式';
+    }
+
+    var modem = s.modem || {};
+    byId('modemValue').textContent = modemStateText(modem) + (modem.bound ? ' · 已绑定' : ' · 未绑定');
+    byId('modemStateValue').textContent = modemStateText(modem);
+    byId('modemStateHint').textContent = modemStateText(modem);
+    byId('modemBoundValue').textContent = modem.bound ? '已绑定' : '未绑定';
+    byId('modemTransportValue').textContent = modem.transportMode || '无';
+    byId('modemMtuValue').textContent = modem.mtu ? String(modem.mtu) : '-';
+    byId('modemMessageValue').textContent = modem.message || '-';
+    byId('rxValue').textContent = (s.traffic && s.traffic.rxDisplay) || '0 B';
+    byId('txValue').textContent = (s.traffic && s.traffic.txDisplay) || '0 B';
+
+    if (!state.formInitialized) {
+      byId('deviceNameInput').value = s.deviceName || '';
+      byId('saveDirInput').value = s.saveDirectory || '';
+      byId('autoStartInput').checked = !!s.autoStart;
+      byId('contextMenuInput').checked = !!s.shellContextMenu;
+      byId('singleBroadcastInput').checked = !!s.singleBroadcastPreferLan;
+      state.formInitialized = true;
+    }
+  }
+
+  function refreshStatus() {
+    return api('/api/status').then(renderStatus).catch(function (err) {
+      var dot = byId('statusDot');
+      dot.className = 'dot err';
+      byId('sourceText').textContent = '连接失败';
+      feedback(err.message || String(err), 'error');
+    });
+  }
+
+  byId('refreshBtn').addEventListener('click', function () {
+    refreshStatus().then(function () {
+      if (state.lastStatus) { feedback('状态已刷新。', 'ok'); }
+    });
+  });
+
+  byId('pickFolderBtn').addEventListener('click', function () {
+    runAction(byId('pickFolderBtn'), function () {
+      return api('/api/pick-folder', { method: 'POST' }).then(function (data) {
+        if (data.ok && data.path && !data.cancelled) {
+          byId('saveDirInput').value = data.path;
+          feedback('已选择目录，点击“保存设置”后生效。', 'ok');
+        } else if (!data.ok) {
+          throw new Error(data.error || '选择目录失败。');
+        } else {
+          feedback('已取消选择目录。', '');
+        }
+      });
+    });
+  });
+
+  byId('saveSettingsBtn').addEventListener('click', function () {
+    var body = {
+      deviceName: byId('deviceNameInput').value,
+      saveDirectory: byId('saveDirInput').value,
+      autoStart: byId('autoStartInput').checked,
+      shellContextMenu: byId('contextMenuInput').checked,
+      singleBroadcastPreferLan: byId('singleBroadcastInput').checked
+    };
+    runAction(byId('saveSettingsBtn'), function () {
+      return api('/api/settings', { method: 'POST', body: body }).then(function (data) {
+        if (!data.ok) { throw new Error(data.error || '保存失败。'); }
+        var warnings = data.warnings || [];
+        if (warnings.length) {
+          feedback(data.message + ' ' + warnings.join(' '), 'warn');
+        } else {
+          feedback(data.message || '设置已保存。', 'ok');
+        }
+        return refreshStatus();
+      });
+    });
+  });
+
+  byId('openReceiveDirBtn').addEventListener('click', function () {
+    runAction(byId('openReceiveDirBtn'), function () {
+      return api('/api/open-receive-dir', { method: 'POST' }).then(function (data) {
+        if (!data.ok) { throw new Error(data.error || '打开目录失败。'); }
+        feedback(data.message || '已打开接收文件夹。', 'ok');
+      });
+    });
+  });
+
+  byId('sendFilesBtn').addEventListener('click', function () {
+    runAction(byId('sendFilesBtn'), function () {
+      feedback('请在弹出的窗口中选择要发送的文件…', '');
+      return api('/api/send-files', { method: 'POST' }).then(function (data) {
+        if (data.ok) {
+          feedback(data.message || '已提交发送。', 'ok');
+        } else if (data.cancelled) {
+          feedback('已取消发送。', '');
+        } else {
+          throw new Error(data.message || data.error || '发送失败。');
+        }
+        return refreshStatus();
+      });
+    });
+  });
+
+  byId('importKeyBtn').addEventListener('click', function () {
+    var path = byId('keyPathInput').value.trim();
+    var content = byId('keyContentInput').value;
+    runAction(byId('importKeyBtn'), function () {
+      var body = path ? { path: path } : { content: content };
+      if (!path && !content.trim()) {
+        return Promise.reject(new Error('请填写密钥文件路径或粘贴密钥内容。'));
+      }
+      return api('/api/import-key', { method: 'POST', body: body }).then(function (data) {
+        if (!data.ok) { throw new Error(data.error || '导入密钥失败。'); }
+        byId('keyPathInput').value = data.keyPath || path;
+        byId('keyContentInput').value = '';
+        feedback(data.message || '密钥导入成功。', 'ok');
+        return refreshStatus();
+      });
+    });
+  });
+
+  byId('extractKeyBtn').addEventListener('click', function () {
+    var source = byId('extractKeyInput').value.trim();
+    runAction(byId('extractKeyBtn'), function () {
+      if (!source) {
+        return Promise.reject(new Error('请填写包含密钥文件的目录或安装包路径。'));
+      }
+      return api('/api/extract-key', { method: 'POST', body: { directory: source } }).then(function (data) {
+        if (!data.ok) { throw new Error(data.error || '提取密钥失败。'); }
+        feedback(data.message || '密钥提取并导入成功。', 'ok');
+        return refreshStatus();
+      });
+    });
+  });
+
+  function modemCall(path, body, btn) {
+    runAction(btn, function () {
+      return api(path, { method: 'POST', body: body || {} }).then(function (data) {
+        if (data.modem && state.lastStatus) {
+          state.lastStatus.modem = data.modem;
+          renderStatus(state.lastStatus);
+        }
+        if (data.ok) {
+          feedback(data.message || '操作成功。', 'ok');
+        } else if (data.message || data.error) {
+          feedback(data.message || data.error, 'error');
+        }
+        return refreshStatus();
+      });
+    });
+  }
+
+  byId('modemBindStartBtn').addEventListener('click', function () {
+    modemCall('/api/modem/bind', {}, byId('modemBindStartBtn'));
+  });
+  byId('modemBindPinBtn').addEventListener('click', function () {
+    var pin = byId('modemPinInput').value.trim();
+    if (!pin) { feedback('请输入手机显示的 6 位连接码。', 'error'); return; }
+    modemCall('/api/modem/bind', { pin: pin }, byId('modemBindPinBtn'));
+  });
+  byId('modemConnectBtn').addEventListener('click', function () {
+    modemCall('/api/modem/connect', {}, byId('modemConnectBtn'));
+  });
+  byId('modemDisconnectBtn').addEventListener('click', function () {
+    modemCall('/api/modem/disconnect', {}, byId('modemDisconnectBtn'));
+  });
+  byId('modemUnbindBtn').addEventListener('click', function () {
+    if (!window.confirm('确定要解除通信共享绑定吗？解除后下次使用需重新输入连接码。')) { return; }
+    modemCall('/api/modem/unbind', {}, byId('modemUnbindBtn'));
+  });
+
+  function serviceAction(action, btn) {
+    runAction(btn, function () {
+      return api('/api/service/' + action, { method: 'POST' }).then(function (data) {
+        if (data.ok) {
+          feedback(data.message || '服务操作已完成。', 'ok');
+        } else {
+          feedback(data.message || data.error || '服务操作失败。', 'error');
+        }
+        return refreshStatus();
+      });
+    });
+  }
+
+  byId('serviceInstallBtn').addEventListener('click', function () { serviceAction('install', byId('serviceInstallBtn')); });
+  byId('serviceStartBtn').addEventListener('click', function () { serviceAction('start', byId('serviceStartBtn')); });
+  byId('serviceStopBtn').addEventListener('click', function () { serviceAction('stop', byId('serviceStopBtn')); });
+  byId('serviceUninstallBtn').addEventListener('click', function () {
+    if (!window.confirm('确定要停止并卸载后台服务吗？')) { return; }
+    serviceAction('uninstall', byId('serviceUninstallBtn'));
+  });
+
+  byId('clearLogsBtn').addEventListener('click', function () {
+    runAction(byId('clearLogsBtn'), function () {
+      return api('/api/logs/clear', { method: 'POST' }).then(function (data) {
+        feedback(data.message || (data.ok ? '日志已清理。' : '日志清理失败。'), data.ok ? 'ok' : 'error');
+      });
+    });
+  });
+
+  byId('checkUpdateBtn').addEventListener('click', function () {
+    var box = byId('updateResult');
+    runAction(byId('checkUpdateBtn'), function () {
+      feedback('正在检查更新…', '');
+      return api('/api/update/check').then(function (data) {
+        box.className = 'update-result show';
+        if (data.ok && data.hasUpdate) {
+          box.textContent = (data.message || '发现新版本。') + (data.releaseName ? ' ' + data.releaseName : '');
+          state.updateUrl = data.htmlUrl || '';
+          byId('openReleaseBtn').style.display = state.updateUrl ? '' : 'none';
+          feedback(data.message || '发现新版本。', 'ok');
+        } else if (data.ok) {
+          box.textContent = data.message || '当前已是最新版本。';
+          state.updateUrl = '';
+          byId('openReleaseBtn').style.display = 'none';
+          feedback(data.message || '当前已是最新版本。', 'ok');
+        } else {
+          box.textContent = data.message || data.error || '检查更新失败。';
+          state.updateUrl = '';
+          byId('openReleaseBtn').style.display = 'none';
+          feedback(data.message || data.error || '检查更新失败。', 'error');
+        }
+      });
+    });
+  });
+
+  byId('openReleaseBtn').addEventListener('click', function () {
+    if (state.updateUrl) {
+      window.open(state.updateUrl, '_blank', 'noopener');
+    }
+  });
+
+  if (!TOKEN) {
+    feedback('缺少访问令牌，请从托盘右键菜单“打开设置”重新进入。', 'error');
+  }
+  refreshStatus();
+  setInterval(function () {
+    if (!document.hidden) { refreshStatus(); }
+  }, 3000);
+})();
+</script>
+</body>
+</html>

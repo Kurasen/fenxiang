@@ -1,9 +1,12 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod cli;
+mod dialogs;
 mod shell_send_pipe;
 mod startup_log;
 mod toast_notifier;
+mod tray;
+mod web_ui;
 
 use std::process::ExitCode;
 

@@ -658,7 +658,7 @@ pub async fn run(args: Vec<String>) -> i32 {
 
     if args.first().map(String::as_str) == Some("--updated") {
         let hint = format!("已成功更新至 {}。", display_version());
-        return tray_stub(None, is_background_service_available(), Some(&hint));
+        return launch_tray(None, is_background_service_available(), Some(&hint));
     }
 
     if args.first().map(String::as_str) == Some("--notify") {
@@ -699,7 +699,7 @@ pub async fn run(args: Vec<String>) -> i32 {
 
     if args.is_empty() && is_background_service_available() {
         startup_log::write("tray_service_mode");
-        return tray_stub(None, true, None);
+        return launch_tray(None, true, None);
     }
 
     if args.is_empty() {
@@ -1455,7 +1455,7 @@ fn run_shell_send(args: &[String]) -> i32 {
     if !is_administrator() {
         return relaunch_elevated(args);
     }
-    tray_stub(Some(paths), false, None)
+    launch_tray(Some(paths), false, None)
 }
 
 fn run_auto_setup(args: &[String]) -> i32 {
@@ -1504,7 +1504,7 @@ fn run_auto_setup(args: &[String]) -> i32 {
     } else {
         "auto_setup_standalone_fallback"
     });
-    tray_stub(None, service_ready, None)
+    launch_tray(None, service_ready, None)
 }
 
 fn is_background_service_available() -> bool {
@@ -1552,24 +1552,13 @@ fn try_cleanup_update_temp_directory() {
     }
 }
 
-fn tray_stub(
+fn launch_tray(
     shell_send_paths: Option<Vec<String>>,
     service_mode: bool,
     startup_hint: Option<&str>,
 ) -> i32 {
     try_cleanup_update_temp_directory();
-    startup_log::write("tray_stub_stage4b");
-    if shell_send_paths.is_some() {
-        startup_log::write("tray_shell_send_pending");
-    }
-    println!(
-        "Fenxiang tray mode (tray UI is implemented in Stage 4B; service_mode={})",
-        service_mode
-    );
-    if let Some(hint) = startup_hint {
-        println!("{}", hint);
-    }
-    0
+    crate::tray::run_tray(shell_send_paths, service_mode, startup_hint)
 }
 
 async fn run_poc_radio(args: &[String]) -> i32 {
