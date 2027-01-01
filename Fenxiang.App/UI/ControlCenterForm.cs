@@ -94,9 +94,10 @@ internal sealed class ControlCenterForm : Form
     private static readonly Rectangle ShareFolderRect = new(210, 760, 198, 38);
     private static readonly Rectangle ShareClipRect = new(40, 806, 368, 38);
     private static readonly Rectangle FooterRect = new(24, 878, 400, 22);
-    private static readonly Rectangle PopoverRect = new(228, 72, 200, 104);
+    private static readonly Rectangle PopoverRect = new(228, 72, 200, 144);
     private static readonly Rectangle PopoverAutoRect = new(236, 80, 184, 40);
-    private static readonly Rectangle PopoverMoreRect = new(236, 128, 184, 40);
+    private static readonly Rectangle PopoverCheckUpdateRect = new(236, 120, 184, 40);
+    private static readonly Rectangle PopoverMoreRect = new(236, 168, 184, 40);
 
     private enum PanelState
     {
@@ -953,6 +954,8 @@ internal sealed class ControlCenterForm : Form
         {
             if (In(PopoverAutoRect))
                 return "autostart";
+            if (In(PopoverCheckUpdateRect))
+                return "checkupdate";
             if (In(PopoverMoreRect))
                 return "settings";
             if (In(SettingsRect))
@@ -1009,6 +1012,10 @@ internal sealed class ControlCenterForm : Form
                     break;
                 case "autostart":
                     _controller.SetAutoStart(!_snap.AutoStart);
+                    _controller.RequestStatusRefresh();
+                    break;
+                case "checkupdate":
+                    _controller.SetAutoCheckUpdate(!_snap.AutoCheckUpdate);
                     _controller.RequestStatusRefresh();
                     break;
                 case "settings":
@@ -1554,18 +1561,23 @@ internal sealed class ControlCenterForm : Form
 
         if (_hover == "autostart")
             FillRounded(g, R(PopoverAutoRect), L(10F), PillIdle);
+        if (_hover == "checkupdate")
+            FillRounded(g, R(PopoverCheckUpdateRect), L(10F), PillIdle);
         if (_hover == "settings")
             FillRounded(g, R(PopoverMoreRect), L(10F), PillIdle);
 
         DrawText("开机自启", BodyStyle, R(252, 80, 110, 40), TextPrimary);
         DrawSwitch(g, R(374, 89, 40, 22), _snap.AutoStart);
 
-        var divider = R(244, 124, 168, 1);
+        DrawText("自动检查更新", BodyStyle, R(252, 120, 120, 40), TextPrimary);
+        DrawSwitch(g, R(374, 129, 40, 22), _snap.AutoCheckUpdate);
+
+        var divider = R(244, 164, 168, 1);
         using (var brush = new SolidBrush(Color.FromArgb(232, 236, 243)))
             g.FillRectangle(brush, divider);
 
-        DrawText("更多设置", BodyStyle, R(252, 128, 110, 40), TextPrimary);
-        WithGlyph(g, P(403, 148), L(1F), gg => DrawChevronRightGlyph(gg, TextMuted));
+        DrawText("更多设置", BodyStyle, R(252, 168, 110, 40), TextPrimary);
+        WithGlyph(g, P(403, 188), L(1F), gg => DrawChevronRightGlyph(gg, TextMuted));
     }
 
     private void DrawSwitch(Graphics g, Rectangle rect, bool on)

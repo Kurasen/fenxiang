@@ -70,6 +70,13 @@ public sealed class AppConfig
     public string? SkippedUpdateVersion { get; set; }
 
     /// <summary>
+    /// Whether the app checks GitHub releases for upstream updates on startup
+    /// (and shows the manual "检查更新" button). Default <c>false</c> in this
+    /// clipboard fork; toggle it from the control center settings popover.
+    /// </summary>
+    public bool AutoCheckUpdate { get; set; }
+
+    /// <summary>
     /// Optional fixed IPv4 address of the phone running the FenxiangClip
     /// receiver. When <c>null</c>, the service reuses the LAN peer discovered
     /// over StarRiver (5684) instead.

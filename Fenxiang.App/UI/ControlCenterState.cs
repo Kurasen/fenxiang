@@ -24,7 +24,8 @@ internal sealed record ControlCenterSnapshot(
     string ModemGateway,
     long ModemRxBytes,
     long ModemTxBytes,
-    bool AutoStart)
+    bool AutoStart,
+    bool AutoCheckUpdate)
 {
     public bool ModemConnected => string.Equals(ModemState, "connected", StringComparison.Ordinal);
 

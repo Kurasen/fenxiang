@@ -158,7 +158,7 @@ internal sealed class StatusSettingsForm : Form
             Width = 116,
             Height = 34,
             Text = "检查更新",
-            Visible = UpdatePolicy.UpdateCheckEnabled,
+            Visible = _config.AutoCheckUpdate,
         };
         var clearLogButton = new Button
         {
@@ -272,8 +272,7 @@ internal sealed class StatusSettingsForm : Form
         sendButton.Click += (_, _) => PickAndSendFiles();
         _serviceButton.Click += (_, _) => ToggleService();
         clearLogButton.Click += async (_, _) => await ClearLogAsync();
-        if (UpdatePolicy.UpdateCheckEnabled)
-            _checkUpdateButton.Click += async (_, _) => await CheckForUpdatesAsync(interactive: true);
+        _checkUpdateButton.Click += async (_, _) => await CheckForUpdatesAsync(interactive: true);
         _singleBroadcastBox.CheckedChanged += async (_, _) =>
         {
             _config.SingleBroadcastPreferLan = _singleBroadcastBox.Checked;
@@ -1273,7 +1272,7 @@ internal sealed class StatusSettingsForm : Form
                 return;
         }
 
-        if (UpdatePolicy.UpdateCheckEnabled)
+        if (_config.AutoCheckUpdate)
             _ = CheckForUpdatesAsync(interactive: false);
     }
 
@@ -1307,7 +1306,8 @@ internal sealed class StatusSettingsForm : Form
             ModemGateway: modem.PeerP2pIp ?? string.Empty,
             ModemRxBytes: modem.RxBytes,
             ModemTxBytes: modem.TxBytes,
-            AutoStart: _autoStartEnabled);
+            AutoStart: _autoStartEnabled,
+            AutoCheckUpdate: _config.AutoCheckUpdate);
     }
 
     internal void RequestStatusRefresh()
@@ -1346,6 +1346,28 @@ internal sealed class StatusSettingsForm : Form
         }
 
         return _autoStartEnabled;
+    }
+
+    /// <summary>
+    /// Enables or disables the startup GitHub release check and the manual
+    /// "检查更新" button. Persisted to config.json; returns the stored value.
+    /// </summary>
+    internal bool SetAutoCheckUpdate(bool enabled)
+    {
+        _config.AutoCheckUpdate = enabled;
+        try
+        {
+            _store.Save(_config);
+        }
+        catch (Exception ex)
+        {
+            StartupLog.Write("ui.updatecheck.save_failed:" + ex.GetType().Name);
+        }
+
+        if (!IsDisposed)
+            _checkUpdateButton.Visible = _config.AutoCheckUpdate;
+        StartupLog.Write(_config.AutoCheckUpdate ? "ui.updatecheck.enabled" : "ui.updatecheck.disabled");
+        return _config.AutoCheckUpdate;
     }
 
     private void ExitApplication()
@@ -1755,10 +1777,10 @@ internal sealed class StatusSettingsForm : Form
 
     private async Task CheckForUpdatesAsync(bool interactive)
     {
-        if (!UpdatePolicy.UpdateCheckEnabled)
+        if (!_config.AutoCheckUpdate)
         {
             if (interactive)
-                ShowHint("此版本已关闭更新检查。");
+                ShowHint("自动检查更新已关闭，可在控制中心右上角设置中开启。");
             return;
         }
 
