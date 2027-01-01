@@ -89,6 +89,12 @@ internal sealed class StatusSettingsForm : Form
         _store = new AppConfigStore(_dataDir);
         _config = _store.Load();
         _autoStartEnabled = ReadAutoStartSafe();
+        if (_autoStartEnabled)
+        {
+            // The install folder may have moved since auto-start was enabled;
+            // keep the Run entry pointing at this executable.
+            TryRun(() => AutoStartManager.CreateWindows().Apply(true, ExecutablePath));
+        }
 
         StartupLog.Write("ui.status-settings.open");
 

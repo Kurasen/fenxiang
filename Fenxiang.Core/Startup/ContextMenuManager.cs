@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace Fenxiang.Core.Startup;
@@ -128,6 +129,35 @@ public sealed class ContextMenuManager
         _store.SetValue(MenuKeyPath, null, MenuText);
         _store.SetValue(MenuKeyPath, "Icon", quoted + ",0");
         _store.SetValue(CommandKeyPath, null, quoted + " --shell-send \"%1\"");
+
+        // Explorer caches verb icons per icon source path, so an in-place
+        // update can keep showing the previous artwork. Tell the shell the
+        // executable changed so the menu picks up the current app icon.
+        if (_store is WindowsRegistryContextMenuStore)
+            NotifyShellItemUpdated(executablePath);
+    }
+
+    private const int ShcneUpdateItem = 0x00002000;
+    private const uint ShcnfPathW = 0x0005;
+
+#pragma warning disable SYSLIB1054 // DllImport keeps Core free of AllowUnsafeBlocks.
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern void SHChangeNotify(int eventId, uint flags, string item1, nint item2);
+#pragma warning restore SYSLIB1054
+
+    private static void NotifyShellItemUpdated(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        try
+        {
+            SHChangeNotify(ShcneUpdateItem, ShcnfPathW, path, 0);
+        }
+        catch
+        {
+            // Icon cache invalidation is best effort; the registration stands.
+        }
     }
 
     /// <summary>Removes the menu. Idempotent.</summary>

@@ -6,7 +6,7 @@
 param(
     [switch]$Deploy,
     [switch]$Push,
-    [string]$InstallPath = 'D:\Download\fenxiang-clipboard-fdd.exe'
+    [string]$InstallPath = 'D:\Software\fenxiang-clipboard-fdd.exe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,7 +90,7 @@ if ($Deploy) {
     Start-Sleep -Seconds 3
     Get-CimInstance Win32_Service -Filter "Name='FenxiangService'" | Select-Object Name, State, PathName | Format-List
     Get-Process | Where-Object { $_.ProcessName -match 'fenxiang' } | Select-Object Id, ProcessName, @{n = 'MB'; e = { [math]::Round($_.WorkingSet64 / 1MB, 1) } }, Path | Format-Table -AutoSize
-    Write-Host '部署完成。旧版本 exe 仍保留在 D:\Download，可回退。' -ForegroundColor Green
+    Write-Host '部署完成。' -ForegroundColor Green
 } else {
     Write-Host '仅发布未部署；加 -Deploy 可直接替换并重启。' -ForegroundColor Yellow
 }
