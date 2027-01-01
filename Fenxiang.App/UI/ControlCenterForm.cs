@@ -93,6 +93,9 @@ internal sealed class ControlCenterForm : Form
     private static readonly Rectangle ShareSendRect = new(40, 760, 160, 38);
     private static readonly Rectangle ShareFolderRect = new(210, 760, 198, 38);
     private static readonly Rectangle FooterRect = new(24, 832, 400, 22);
+    private static readonly Rectangle PopoverRect = new(228, 72, 200, 104);
+    private static readonly Rectangle PopoverAutoRect = new(236, 80, 184, 40);
+    private static readonly Rectangle PopoverMoreRect = new(236, 128, 184, 40);
 
     private enum PanelState
     {
@@ -128,6 +131,7 @@ internal sealed class ControlCenterForm : Form
 
     private ControlCenterSnapshot _snap;
     private string? _hover;
+    private bool _settingsOpen;
     private bool _allowExit;
     private bool _allowVisible;
     private bool _headlessStarted;
@@ -356,6 +360,7 @@ internal sealed class ControlCenterForm : Form
         _allowVisible = true;
         _seenForeground = false;
         _hover = null;
+        _settingsOpen = false;
         _dragOver = false;
         _state = PanelState.Shown;
         _snap = _controller.GetControlCenterSnapshot();
@@ -574,6 +579,7 @@ internal sealed class ControlCenterForm : Form
         _p = 0;
         _vel = 0;
         _hover = null;
+        _settingsOpen = false;
         _dragOver = false;
         _dirty = true;
         if (IsHandleCreated && Visible)
@@ -590,6 +596,7 @@ internal sealed class ControlCenterForm : Form
         _p = 0;
         _vel = 0;
         _hover = null;
+        _settingsOpen = false;
         _dragOver = false;
         _dirty = true;
         _state = PanelState.Hidden;
@@ -747,7 +754,7 @@ internal sealed class ControlCenterForm : Form
     {
         if (string.IsNullOrEmpty(text))
             return 0;
-        var formatted = CreateFormattedText(text, style, 1.0, Color.Black);
+        var formatted = CreateFormattedText(text, style, style.SizePx, Color.Black);
         return formatted.WidthIncludingTrailingWhitespace;
     }
 
@@ -941,8 +948,21 @@ internal sealed class ControlCenterForm : Form
 
         bool In(Rectangle r) => x >= r.X && x <= r.Right && y >= r.Y && y <= r.Bottom;
 
+        if (_settingsOpen)
+        {
+            if (In(PopoverAutoRect))
+                return "autostart";
+            if (In(PopoverMoreRect))
+                return "settings";
+            if (In(SettingsRect))
+                return "settings_toggle";
+            if (In(CloseRect))
+                return "close";
+            return In(PopoverRect) ? null : "popover_dismiss";
+        }
+
         if (In(SettingsRect))
-            return "settings";
+            return "settings_toggle";
         if (In(CloseRect))
             return "close";
         if (In(TileShareRect))
@@ -977,7 +997,19 @@ internal sealed class ControlCenterForm : Form
         {
             switch (action)
             {
+                case "settings_toggle":
+                    _settingsOpen = !_settingsOpen;
+                    break;
+                case "popover_dismiss":
+                    if (_settingsOpen)
+                        _settingsOpen = false;
+                    break;
+                case "autostart":
+                    _controller.SetAutoStart(!_snap.AutoStart);
+                    _controller.RequestStatusRefresh();
+                    break;
                 case "settings":
+                    _settingsOpen = false;
                     HideInstantly();
                     _controller.ShowSettingsWindow();
                     break;
@@ -1057,7 +1089,7 @@ internal sealed class ControlCenterForm : Form
         if (!string.Equals(hit, _hover, StringComparison.Ordinal))
         {
             _hover = hit;
-            Cursor = hit is not null ? Cursors.Hand : Cursors.Default;
+            Cursor = hit is not null && hit != "popover_dismiss" ? Cursors.Hand : Cursors.Default;
             InvalidateSurface();
         }
     }
@@ -1159,6 +1191,7 @@ internal sealed class ControlCenterForm : Form
         DrawModemCard(g);
         DrawShareCard(g);
         DrawFooter(g);
+        DrawSettingsPopover(g);
 
         if (_dragOver)
         {
@@ -1192,7 +1225,7 @@ internal sealed class ControlCenterForm : Form
         DrawText("控制中心", TitleStyle, R(24, 14, 280, 42), TextPrimary);
         DrawText("Fenxiang " + _snap.Version, VersionStyle, R(25, 57, 240, 22), TextSecondary);
 
-        DrawIconButtonBackground(g, SettingsRect, _hover == "settings");
+        DrawIconButtonBackground(g, SettingsRect, _hover == "settings_toggle" || _settingsOpen);
         var pencilCenter = CenterOf(R(SettingsRect));
         WithGlyph(g, pencilCenter, L(1.1F), gg => DrawPencilGlyph(gg, TextPrimary));
 
@@ -1479,6 +1512,74 @@ internal sealed class ControlCenterForm : Form
         DrawText(text, ChipStyle, textRect, fg, TextAlign.Left);
     }
 
+    private void DrawSettingsPopover(Graphics g)
+    {
+        if (!_settingsOpen)
+            return;
+
+        var rect = R(PopoverRect);
+        var radius = L(16F);
+
+        // Soft elevation shadow, layered like the cards but a touch deeper so the
+        // popover reads as floating above the content behind it.
+        for (var i = 3; i >= 1; i--)
+        {
+            var spread = L(i);
+            var shadowRect = new RectangleF(
+                rect.X - spread,
+                rect.Y - spread + L(3F),
+                rect.Width + spread * 2,
+                rect.Height + spread * 2);
+            using var shadowPath = RoundedPath(shadowRect, radius + spread * 0.5F);
+            using var shadowBrush = new SolidBrush(Color.FromArgb(9, 18, 30, 56));
+            g.FillPath(shadowBrush, shadowPath);
+        }
+
+        using (var path = RoundedPath(new RectangleF(rect.X + 0.5F, rect.Y + 0.5F, rect.Width - 1F, rect.Height - 1F), radius))
+        using (var fill = new SolidBrush(CardColor))
+        using (var border = new Pen(Color.FromArgb(214, 220, 232), 1F))
+        {
+            g.FillPath(fill, path);
+            g.DrawPath(border, path);
+        }
+
+        if (_hover == "autostart")
+            FillRounded(g, R(PopoverAutoRect), L(10F), PillIdle);
+        if (_hover == "settings")
+            FillRounded(g, R(PopoverMoreRect), L(10F), PillIdle);
+
+        DrawText("开机自启", BodyStyle, R(252, 80, 110, 40), TextPrimary);
+        DrawSwitch(g, R(374, 89, 40, 22), _snap.AutoStart);
+
+        var divider = R(244, 124, 168, 1);
+        using (var brush = new SolidBrush(Color.FromArgb(232, 236, 243)))
+            g.FillRectangle(brush, divider);
+
+        DrawText("更多设置", BodyStyle, R(252, 128, 110, 40), TextPrimary);
+        WithGlyph(g, P(403, 148), L(1F), gg => DrawChevronRightGlyph(gg, TextMuted));
+    }
+
+    private void DrawSwitch(Graphics g, Rectangle rect, bool on)
+    {
+        var radius = rect.Height / 2F;
+        using (var path = RoundedPath(new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), radius))
+        using (var brush = new SolidBrush(on ? Accent : Color.FromArgb(206, 213, 226)))
+            g.FillPath(brush, path);
+
+        var inset = Math.Max(2, (int)Math.Round(2 * _scale));
+        var thumb = rect.Height - inset * 2;
+        var thumbX = on ? rect.Right - thumb - inset : rect.X + inset;
+        using var thumbBrush = new SolidBrush(Color.White);
+        g.FillEllipse(thumbBrush, thumbX, rect.Y + inset, thumb, thumb);
+    }
+
+    private static void FillRounded(Graphics g, Rectangle rect, float radius, Color color)
+    {
+        using var path = RoundedPath(new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), radius);
+        using var brush = new SolidBrush(color);
+        g.FillPath(brush, path);
+    }
+
     private void DrawCard(Graphics g, Rectangle designRect)
     {
         var rect = R(designRect);
@@ -1641,6 +1742,12 @@ internal sealed class ControlCenterForm : Form
         g.DrawLine(pen, 5F, -2.7F, 8.6F, 0F);
         g.DrawLine(pen, 5F, 2.7F, 8.6F, 0F);
         g.DrawLine(pen, 8.6F, 0F, 11F, 0F);
+    }
+
+    private static void DrawChevronRightGlyph(Graphics g, Color color)
+    {
+        using var pen = new Pen(color, 1.8F) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        g.DrawLines(pen, new[] { new PointF(-2.6F, -4.8F), new PointF(2.2F, 0F), new PointF(-2.6F, 4.8F) });
     }
 
     private static void DrawCloseGlyph(Graphics g, Color color)

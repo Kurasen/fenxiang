@@ -77,6 +77,7 @@ internal sealed class StatusSettingsForm : Form
     private long? _lastModemDisconnectSequence;
     private long? _lastClipboardSequence;
     private string _trayText = "Fenxiang";
+    private bool _autoStartEnabled;
 
     public StatusSettingsForm(IReadOnlyList<string>? shellSendPaths = null, bool serviceMode = false, string? startupHint = null)
     {
@@ -87,6 +88,7 @@ internal sealed class StatusSettingsForm : Form
         _dataDir = serviceMode ? SharedDataPaths.DefaultProgramDataDir() : AppConfigStore.DefaultAppDataDir();
         _store = new AppConfigStore(_dataDir);
         _config = _store.Load();
+        _autoStartEnabled = ReadAutoStartSafe();
 
         StartupLog.Write("ui.status-settings.open");
 
@@ -360,7 +362,6 @@ internal sealed class StatusSettingsForm : Form
         };
 
         TryRun(() => ContextMenuManager.CreateWindows().Apply(true, ExecutablePath));
-        TryRun(() => AutoStartManager.CreateWindows().Apply(false, ExecutablePath));
     }
 
     private static string ExecutablePath => Application.ExecutablePath;
@@ -1205,12 +1206,46 @@ internal sealed class StatusSettingsForm : Form
             ModemTransport: modem.TransportMode ?? string.Empty,
             ModemGateway: modem.PeerP2pIp ?? string.Empty,
             ModemRxBytes: modem.RxBytes,
-            ModemTxBytes: modem.TxBytes);
+            ModemTxBytes: modem.TxBytes,
+            AutoStart: _autoStartEnabled);
     }
 
     internal void RequestStatusRefresh()
     {
         _ = RefreshStatusAsync();
+    }
+
+    private static bool ReadAutoStartSafe()
+    {
+        try
+        {
+            return AutoStartManager.CreateWindows().IsEnabled();
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Enables or disables starting with Windows by writing the per-user Run key.
+    /// Returns the persisted state so the UI reflects what actually happened.
+    /// </summary>
+    internal bool SetAutoStart(bool enabled)
+    {
+        try
+        {
+            AutoStartManager.CreateWindows().Apply(enabled, ExecutablePath);
+            _autoStartEnabled = ReadAutoStartSafe();
+            StartupLog.Write(_autoStartEnabled ? "ui.autostart.enabled" : "ui.autostart.disabled");
+        }
+        catch (Exception ex)
+        {
+            StartupLog.Write("ui.autostart.failed:" + ex.GetType().Name);
+            _autoStartEnabled = ReadAutoStartSafe();
+        }
+
+        return _autoStartEnabled;
     }
 
     private void ExitApplication()
