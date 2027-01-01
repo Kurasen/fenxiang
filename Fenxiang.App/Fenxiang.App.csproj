@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
@@ -10,7 +10,6 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>Fenxiang.App</RootNamespace>
     <AssemblyName>fenxiang</AssemblyName>
-    <InvariantGlobalization>true</InvariantGlobalization>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
@@ -18,7 +17,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The WPF text stack (DirectWrite) is used only to rasterize panel text. -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Assets\app.ico" />
+    <EmbeddedResource Include="Assets\tray.ico" />
   </ItemGroup>
 
   <ItemGroup>

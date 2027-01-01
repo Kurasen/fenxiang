@@ -54,6 +54,7 @@ internal sealed class StatusSettingsForm : Form
     private readonly NotifyIcon _trayIcon;
     private readonly ContextMenuStrip _trayMenu;
     private readonly ToolStripMenuItem _trayModemItem;
+    private readonly Font _trayMenuFont;
 
     private readonly CancellationTokenSource _formCts = new();
     private readonly bool _serviceMode;
@@ -75,6 +76,7 @@ internal sealed class StatusSettingsForm : Form
     private long? _lastSendEventSequence;
     private long? _lastModemDisconnectSequence;
     private long? _lastClipboardSequence;
+    private string _trayText = "Fenxiang";
 
     public StatusSettingsForm(IReadOnlyList<string>? shellSendPaths = null, bool serviceMode = false, string? startupHint = null)
     {
@@ -282,18 +284,28 @@ internal sealed class StatusSettingsForm : Form
 
         Shown += async (_, _) => await RunStartupAsync();
 
+        _trayMenuFont = new Font("Microsoft YaHei UI", 9.75F, FontStyle.Regular, GraphicsUnit.Point);
         _trayMenu = new ContextMenuStrip
         {
-            RenderMode = ToolStripRenderMode.System,
+            Renderer = new TrayMenuRenderer(),
+            BackColor = Color.White,
             ShowImageMargin = false,
             ShowCheckMargin = true,
-            Font = Font,
+            DropShadowEnabled = true,
+            Font = _trayMenuFont,
         };
-        var trayOpenItem = new ToolStripMenuItem("打开主界面");
+        ToolStripMenuItem MakeTrayItem(string text) => new(text)
+        {
+            AutoSize = true,
+            Padding = new Padding(0, 8, 0, 8),
+        };
+
+        var trayOpenItem = MakeTrayItem("打开控制中心");
         trayOpenItem.Click += (_, _) => ShowMainWindow();
-        _trayModemItem = new ToolStripMenuItem("通信共享") { CheckOnClick = false };
+        _trayModemItem = MakeTrayItem("通信共享");
+        _trayModemItem.CheckOnClick = false;
         _trayModemItem.Click += async (_, _) => await OnTrayModemClickAsync();
-        var trayExitItem = new ToolStripMenuItem("退出");
+        var trayExitItem = MakeTrayItem("退出");
         trayExitItem.Click += (_, _) => ExitApplication();
 
         _trayMenu.Items.AddRange(new ToolStripItem[]
@@ -306,7 +318,7 @@ internal sealed class StatusSettingsForm : Form
         });
         _trayMenu.Opening += (_, _) => _ = RefreshStatusAsync();
 
-        _trayIconImage = LoadAppIcon();
+        _trayIconImage = LoadTrayIcon();
         _trayIcon = new NotifyIcon(_trayComponents)
         {
             Icon = _trayIconImage,
@@ -338,6 +350,7 @@ internal sealed class StatusSettingsForm : Form
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
             _trayMenu.Dispose();
+            _trayMenuFont.Dispose();
             _trayComponents.Dispose();
             _trayIconImage.Dispose();
             _localModemEngine?.Dispose();
@@ -393,6 +406,24 @@ internal sealed class StatusSettingsForm : Form
         {
             return "不可用";
         }
+    }
+
+    private static Icon LoadTrayIcon()
+    {
+        try
+        {
+            using var stream = typeof(StatusSettingsForm).Assembly.GetManifestResourceStream("Fenxiang.App.Assets.tray.ico");
+            if (stream is not null)
+            {
+                return new Icon(stream, SystemInformation.SmallIconSize);
+            }
+        }
+        catch
+        {
+            // ignore and fall back
+        }
+
+        return LoadAppIcon();
     }
 
     private static Icon LoadAppIcon()
@@ -882,6 +913,43 @@ internal sealed class StatusSettingsForm : Form
         }
 
         _serviceButton.Text = IsServiceInstalled() ? "卸载 Windows 后台服务" : "安装并启动 Windows 后台服务";
+        EnsureTrayIconAlive();
+    }
+
+    /// <summary>
+    /// Self-healing tray registration: if the notification-area icon ever goes
+    /// missing while the process is still alive (shell hiccup, icon removed by
+    /// the taskbar), re-add it on the next poll.
+    /// </summary>
+    private void EnsureTrayIconAlive()
+    {
+        if (IsDisposed || !_startupInitialized)
+            return;
+
+        try
+        {
+            if (_trayIcon.Visible && IsTrayIconRegistered())
+                return;
+
+            _trayIcon.Visible = true;
+            if (!IsTrayIconRegistered())
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Visible = true;
+            }
+
+            if (IsTrayIconRegistered())
+            {
+                StartupLog.Write("ui.tray_icon.recovered");
+                var text = _trayText;
+                _trayText = string.Empty;
+                SetTrayText(text);
+            }
+        }
+        catch
+        {
+            // Best effort only; never let tray recovery break status polling.
+        }
     }
 
     private void ApplyRemoteClipboard(string text)
@@ -998,7 +1066,7 @@ internal sealed class StatusSettingsForm : Form
             _trayModemItem.Checked = true;
             _trayModemItem.Enabled = true;
             _trayModemItem.Text = "通信共享";
-            _trayIcon.Text = "Fenxiang — 通信共享已连接";
+            SetTrayText("Fenxiang — 通信共享已连接");
         }
         else if (isBusy)
         {
@@ -1007,22 +1075,30 @@ internal sealed class StatusSettingsForm : Form
             _trayModemItem.Text = string.Equals(snap.State, "disconnecting", StringComparison.Ordinal)
                 ? "断开通信共享…"
                 : "连接通信共享…";
-            _trayIcon.Text = "Fenxiang — 通信共享处理中…";
+            SetTrayText("Fenxiang — 通信共享处理中…");
         }
         else if (snap.Bound)
         {
             _trayModemItem.Checked = false;
             _trayModemItem.Enabled = true;
             _trayModemItem.Text = "通信共享";
-            _trayIcon.Text = "Fenxiang";
+            SetTrayText("Fenxiang");
         }
         else
         {
             _trayModemItem.Checked = false;
             _trayModemItem.Enabled = true;
             _trayModemItem.Text = "通信共享";
-            _trayIcon.Text = "Fenxiang";
+            SetTrayText("Fenxiang");
         }
+    }
+
+    private void SetTrayText(string text)
+    {
+        if (string.Equals(_trayText, text, StringComparison.Ordinal))
+            return;
+        _trayText = text;
+        TryRun(() => _trayIcon.Text = text);
     }
 
     private void ShowMainWindow()
@@ -1071,6 +1147,10 @@ internal sealed class StatusSettingsForm : Form
     /// <summary>Starts tray registration, status polling and startup tasks while hidden.</summary>
     internal void BeginHeadless()
     {
+        // Force a window handle for this hidden controller so it receives the
+        // TaskbarCreated broadcast and can restore the tray icon after an
+        // Explorer restart.
+        _ = Handle;
         _ = RunStartupAsync();
     }
 
@@ -1144,10 +1224,13 @@ internal sealed class StatusSettingsForm : Form
     {
         if (WmTaskbarCreated != 0 && m.Msg == WmTaskbarCreated && !IsDisposed)
         {
+            StartupLog.Write("ui.tray_icon.taskbar_created");
             TryRun(() =>
             {
                 _trayIcon.Visible = false;
                 _trayIcon.Visible = true;
+                _trayText = string.Empty;
+                SetTrayText("Fenxiang");
             });
         }
 
