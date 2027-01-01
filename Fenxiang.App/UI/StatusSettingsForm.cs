@@ -16,6 +16,7 @@ using Fenxiang.Core.Identity;
 using Fenxiang.Core.Ipc;
 using Fenxiang.Core.Modem;
 using Fenxiang.Core.Startup;
+using Fenxiang.Core.TextSync;
 using Fenxiang.Core.Update;
 
 namespace Fenxiang.App.UI;
@@ -157,6 +158,7 @@ internal sealed class StatusSettingsForm : Form
             Width = 116,
             Height = 34,
             Text = "检查更新",
+            Visible = UpdatePolicy.UpdateCheckEnabled,
         };
         var clearLogButton = new Button
         {
@@ -270,7 +272,8 @@ internal sealed class StatusSettingsForm : Form
         sendButton.Click += (_, _) => PickAndSendFiles();
         _serviceButton.Click += (_, _) => ToggleService();
         clearLogButton.Click += async (_, _) => await ClearLogAsync();
-        _checkUpdateButton.Click += async (_, _) => await CheckForUpdatesAsync(interactive: true);
+        if (UpdatePolicy.UpdateCheckEnabled)
+            _checkUpdateButton.Click += async (_, _) => await CheckForUpdatesAsync(interactive: true);
         _singleBroadcastBox.CheckedChanged += async (_, _) =>
         {
             _config.SingleBroadcastPreferLan = _singleBroadcastBox.Checked;
@@ -313,6 +316,8 @@ internal sealed class StatusSettingsForm : Form
         _trayModemItem = MakeTrayItem("通信共享");
         _trayModemItem.CheckOnClick = false;
         _trayModemItem.Click += async (_, _) => await OnTrayModemClickAsync();
+        var traySendClipboardItem = MakeTrayItem("发送剪贴板到手机");
+        traySendClipboardItem.Click += async (_, _) => await SendClipboardTextAsync();
         var trayExitItem = MakeTrayItem("退出");
         trayExitItem.Click += (_, _) => ExitApplication();
 
@@ -321,6 +326,7 @@ internal sealed class StatusSettingsForm : Form
             trayOpenItem,
             new ToolStripSeparator(),
             _trayModemItem,
+            traySendClipboardItem,
             new ToolStripSeparator(),
             trayExitItem,
         });
@@ -989,6 +995,86 @@ internal sealed class StatusSettingsForm : Form
         _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 剪贴板已同步", body, openDirectory: null));
     }
 
+    /// <summary>
+    /// Reads the Windows clipboard text and pushes it to the phone-side
+    /// FenxiangClip receiver through the background service. The service owns
+    /// the LAN peer list (discovered over StarRiver 5684) and the TCP push.
+    /// </summary>
+    internal async Task SendClipboardTextAsync()
+    {
+        string text;
+        try
+        {
+            text = System.Windows.Forms.Clipboard.ContainsText()
+                ? System.Windows.Forms.Clipboard.GetText()
+                : string.Empty;
+        }
+        catch (Exception ex) when (ex is ExternalException or ArgumentException)
+        {
+            ShowHint("读取剪贴板失败：" + ex.GetType().Name);
+            return;
+        }
+
+        if (text.Length == 0)
+        {
+            const string emptyMessage = "剪贴板为空，没有可发送的文本。";
+            ShowHint(emptyMessage);
+            _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 发送剪贴板", emptyMessage, openDirectory: null));
+            return;
+        }
+
+        if (text.Length > TextSyncProtocol.MaxTextChars)
+        {
+            var tooLong = $"剪贴板文本过长（{text.Length} 字，上限 {TextSyncProtocol.MaxTextChars} 字）。";
+            ShowHint(tooLong);
+            _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 发送剪贴板", tooLong, openDirectory: null));
+            return;
+        }
+
+        ServiceIpcResponse? response;
+        try
+        {
+            response = await ServiceIpcClient.TrySendAsync(
+                ServiceIpcPath,
+                new ServiceIpcRequest { Command = "send_text", Text = text },
+                8000,
+                CancellationToken.None).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            ShowHint("发送剪贴板失败：" + ex.GetType().Name);
+            return;
+        }
+
+        if (response is { Ok: true })
+        {
+            var target = response.TextResult?.TargetName;
+            var body = string.IsNullOrWhiteSpace(target)
+                ? $"已发送剪贴板文本（{text.Length} 字）。"
+                : $"已发送剪贴板文本（{text.Length} 字）到 {target}。";
+            ShowHint(body);
+            _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 剪贴板已发送", body, openDirectory: null));
+        }
+        else
+        {
+            var body = "发送剪贴板失败：" + DescribeTextSendError(response?.Error);
+            ShowHint(body);
+            _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 剪贴板发送失败", body, openDirectory: null));
+        }
+    }
+
+    private static string DescribeTextSendError(string? error) => error switch
+    {
+        null or "" => "后台服务未响应",
+        "no_target" => "未发现手机，请确认手机与电脑在同一 Wi-Fi 且已打开「Fenxiang 剪贴板」",
+        "connect_failed" => "连接手机 5690 端口失败，请确认手机端「Fenxiang 剪贴板」正在运行",
+        "timeout" => "连接手机超时，请确认手机端 App 正在运行",
+        "rejected" => "手机端拒绝了这条文本",
+        "text_empty" => "剪贴板为空",
+        "text_too_large" => "文本过长",
+        _ => error,
+    };
+
     private ModemShareEngine EnsureLocalModemEngine()
     {
         if (_localModemEngine is not null)
@@ -1187,7 +1273,8 @@ internal sealed class StatusSettingsForm : Form
                 return;
         }
 
-        _ = CheckForUpdatesAsync(interactive: false);
+        if (UpdatePolicy.UpdateCheckEnabled)
+            _ = CheckForUpdatesAsync(interactive: false);
     }
 
     internal ControlCenterSnapshot GetControlCenterSnapshot()
@@ -1668,6 +1755,13 @@ internal sealed class StatusSettingsForm : Form
 
     private async Task CheckForUpdatesAsync(bool interactive)
     {
+        if (!UpdatePolicy.UpdateCheckEnabled)
+        {
+            if (interactive)
+                ShowHint("此版本已关闭更新检查。");
+            return;
+        }
+
         if (_updating || IsDisposed)
             return;
 

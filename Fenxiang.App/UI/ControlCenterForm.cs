@@ -43,7 +43,7 @@ internal sealed class ControlCenterForm : Form
 {
     // ---- Design canvas (DIPs at 100% scaling) ----------------------------
     private const int DesignW = 448;
-    private const int DesignH = 874;
+    private const int DesignH = 920;
     private const int ShadowPad = 14;
     private const int EdgeGap = 12;
 
@@ -89,10 +89,11 @@ internal sealed class ControlCenterForm : Form
     private static readonly Rectangle ModemRebindRect = new(214, 572, 92, 38);
     private static readonly Rectangle ModemUnbindRect = new(316, 572, 92, 38);
     private static readonly Rectangle ModemPrimaryWideRect = new(40, 572, 368, 38);
-    private static readonly Rectangle ShareCardRect = new(20, 652, 408, 166);
+    private static readonly Rectangle ShareCardRect = new(20, 652, 408, 212);
     private static readonly Rectangle ShareSendRect = new(40, 760, 160, 38);
     private static readonly Rectangle ShareFolderRect = new(210, 760, 198, 38);
-    private static readonly Rectangle FooterRect = new(24, 832, 400, 22);
+    private static readonly Rectangle ShareClipRect = new(40, 806, 368, 38);
+    private static readonly Rectangle FooterRect = new(24, 878, 400, 22);
     private static readonly Rectangle PopoverRect = new(228, 72, 200, 104);
     private static readonly Rectangle PopoverAutoRect = new(236, 80, 184, 40);
     private static readonly Rectangle PopoverMoreRect = new(236, 128, 184, 40);
@@ -988,6 +989,8 @@ internal sealed class ControlCenterForm : Form
             return "send";
         if (In(ShareFolderRect))
             return "folder";
+        if (In(ShareClipRect))
+            return "sendclip";
         return null;
     }
 
@@ -1023,6 +1026,11 @@ internal sealed class ControlCenterForm : Form
                 case "send":
                     HideInstantly();
                     _controller.PickAndSendFiles();
+                    break;
+                case "sendclip":
+                    HideInstantly();
+                    await _controller.SendClipboardTextAsync();
+                    _controller.RequestStatusRefresh();
                     break;
                 case "mirror":
                     ShowOwnedModal(ShowMultiScreenInfo);
@@ -1459,6 +1467,7 @@ internal sealed class ControlCenterForm : Form
 
         DrawPill(g, R(ShareSendRect), "发送文件…", primary: true, enabled: true, hovered: _hover == "send");
         DrawPill(g, R(ShareFolderRect), "打开接收文件夹", primary: false, enabled: true, hovered: _hover == "folder");
+        DrawPill(g, R(ShareClipRect), "发送剪贴板到手机", primary: false, enabled: _snap.ServiceReachable, hovered: _hover == "sendclip");
     }
 
     private void DrawFooter(Graphics g)

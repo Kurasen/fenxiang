@@ -69,6 +69,16 @@ public sealed class AppConfig
     /// </summary>
     public string? SkippedUpdateVersion { get; set; }
 
+    /// <summary>
+    /// Optional fixed IPv4 address of the phone running the FenxiangClip
+    /// receiver. When <c>null</c>, the service reuses the LAN peer discovered
+    /// over StarRiver (5684) instead.
+    /// </summary>
+    public string? TextSyncHost { get; set; }
+
+    /// <summary>TCP port the phone-side FenxiangClip app listens on. Default 5690.</summary>
+    public int TextSyncPort { get; set; } = 5690;
+
     /// <summary>Default save directory rooted at the current user's profile.</summary>
     public static string DefaultSaveDirectory()
         => Path.Combine(

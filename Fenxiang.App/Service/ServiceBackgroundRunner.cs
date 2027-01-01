@@ -6,6 +6,7 @@ using Fenxiang.Core.Config;
 using Fenxiang.Core.Ipc;
 using Fenxiang.Core.Modem;
 using Fenxiang.Core.StarRiver;
+using Fenxiang.Core.TextSync;
 using Fenxiang.Radio;
 using Fenxiang.Radio.Modem;
 
@@ -276,6 +277,7 @@ public static class ServiceBackgroundRunner
                 "reload" => HandleReloadAsync(ct),
                 "discover" => HandleDiscoverAsync(request, ct),
                 "send" => HandleSendAsync(request, ct),
+                "send_text" => HandleSendTextAsync(request, ct),
                 "enqueue_send" => Task.FromResult(HandleEnqueue(request)),
                 "clear_log" => Task.FromResult(HandleClearLog()),
                 "modem_connect" => HandleModemConnectAsync(ct),
@@ -557,6 +559,87 @@ public static class ServiceBackgroundRunner
             {
                 _radioGate.Release();
             }
+        }
+
+        /// <summary>
+        /// Pushes a plain-text payload to the HarmonyOS FenxiangClip receiver.
+        /// The target is either the configured <see cref="AppConfig.TextSyncHost"/>
+        /// or the phone peer already discovered over StarRiver (5684), so no
+        /// second discovery protocol is needed on the PC side.
+        /// </summary>
+        private async Task<ServiceIpcResponse> HandleSendTextAsync(ServiceIpcRequest request, CancellationToken ct)
+        {
+            string text = request.Text ?? string.Empty;
+            if (text.Length == 0)
+                return ServiceIpcResponse.Failure("text_empty");
+            if (text.Length > TextSyncProtocol.MaxTextChars)
+                return ServiceIpcResponse.Failure("text_too_large");
+
+            var cfg = ConfigSnapshot();
+            string? host = null;
+            string targetName = string.Empty;
+            if (!string.IsNullOrWhiteSpace(cfg.TextSyncHost))
+            {
+                host = cfg.TextSyncHost.Trim();
+                targetName = host;
+            }
+            else
+            {
+                var discovery = _lanDiscovery;
+                if (discovery is not null)
+                {
+                    var peers = discovery.GetOnlinePeers().Where(static p => p.Accepts).ToList();
+                    if (peers.Count == 0)
+                    {
+                        discovery.TriggerScan();
+                        var deadline = DateTime.UtcNow.AddMilliseconds(1_500);
+                        while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+                        {
+                            await Task.Delay(150, ct).ConfigureAwait(false);
+                            peers = discovery.GetOnlinePeers().Where(static p => p.Accepts).ToList();
+                            if (peers.Count > 0)
+                                break;
+                        }
+                    }
+
+                    var target = peers.FirstOrDefault(
+                            static p => string.Equals(p.Kind, "phone", StringComparison.OrdinalIgnoreCase))
+                        ?? peers.FirstOrDefault();
+                    if (target is not null)
+                    {
+                        host = target.Host;
+                        targetName = target.Name;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(host))
+            {
+                WriteTrace("text_tx_no_target");
+                return ServiceIpcResponse.Failure("no_target");
+            }
+
+            int port = cfg.TextSyncPort is > 0 and <= 65535 ? cfg.TextSyncPort : TextSyncProtocol.DefaultPort;
+            string fromName = string.IsNullOrWhiteSpace(cfg.DeviceName) ? Environment.MachineName : cfg.DeviceName;
+            TextSendResult result = await TextSyncClient
+                .SendTextAsync(host, port, text, fromName, ct)
+                .ConfigureAwait(false);
+            WriteTrace(result.Ok
+                ? $"text_tx_ok:chars={text.Length}"
+                : "text_tx_err:" + (result.Error ?? "unknown"));
+            return new ServiceIpcResponse
+            {
+                Ok = result.Ok,
+                Error = result.Ok ? null : result.Error,
+                TextResult = new ServiceTextSendResult
+                {
+                    Ok = result.Ok,
+                    Error = result.Error,
+                    TargetName = targetName,
+                    TargetHost = host,
+                    Chars = text.Length,
+                },
+            };
         }
 
         private ServiceIpcResponse HandleEnqueue(ServiceIpcRequest request)

@@ -49,13 +49,16 @@ public sealed class ServiceIpcRequest
     public string Token { get; set; } = string.Empty;
 
     /// <summary>
-    /// One of <c>status</c>, <c>reload</c>, <c>discover</c>, <c>send</c> or
-    /// <c>enqueue_send</c>.
+    /// One of <c>status</c>, <c>reload</c>, <c>discover</c>, <c>send</c>,
+    /// <c>enqueue_send</c>, <c>send_text</c> or a modem command.
     /// </summary>
     public string Command { get; set; } = string.Empty;
 
     /// <summary>File paths for <c>send</c> / <c>enqueue_send</c>.</summary>
     public List<string>? Files { get; set; }
+
+    /// <summary>UTF-8 text payload for <c>send_text</c>.</summary>
+    public string? Text { get; set; }
 
     /// <summary>Optional previously discovered target summary.</summary>
     public string? TargetSummaryHex { get; set; }
@@ -91,6 +94,9 @@ public sealed class ServiceIpcResponse
     /// <summary>Redacted send summary returned by <c>send</c>.</summary>
     public ServiceSendSummary? SendResult { get; set; }
 
+    /// <summary>Redacted result returned by <c>send_text</c>.</summary>
+    public ServiceTextSendResult? TextResult { get; set; }
+
     /// <summary>Discovery result returned by <c>discover</c>.</summary>
     public List<ServiceDiscoveredDevice>? Devices { get; set; }
 
@@ -103,6 +109,23 @@ public sealed class ServiceIpcResponse
     /// <summary>Creates a secret-free failure response.</summary>
     public static ServiceIpcResponse Failure(string error)
         => new() { Ok = false, Error = error };
+}
+
+/// <summary>
+/// Redacted outcome of one PC -> phone text push. Never carries the text
+/// itself; only the target display name/host, character count and error code.
+/// </summary>
+public sealed class ServiceTextSendResult
+{
+    public bool Ok { get; set; }
+
+    public string? Error { get; set; }
+
+    public string TargetName { get; set; } = string.Empty;
+
+    public string TargetHost { get; set; } = string.Empty;
+
+    public int Chars { get; set; }
 }
 
 /// <summary>Non-blocking state snapshot returned by the <c>status</c> command.</summary>
