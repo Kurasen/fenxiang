@@ -141,6 +141,11 @@ internal sealed class ControlCenterForm : Form
     private bool _seenForeground;
     private long _lastAutoHideAt;
     private int _modalDepth;
+    private bool _clipboardBusy;
+    private string? _actionHint;
+    private bool _actionHintOk;
+    private long _actionHintUntil;
+    private const long ActionHintDurationMs = 5000;
 
     // ---- Metrics ----------------------------------------------------------
     private double _scale = 1.0;
@@ -364,6 +369,8 @@ internal sealed class ControlCenterForm : Form
         _hover = null;
         _settingsOpen = false;
         _dragOver = false;
+        _clipboardBusy = false;
+        _actionHint = null;
         _state = PanelState.Shown;
         _snap = _controller.GetControlCenterSnapshot();
         _dirty = true;
@@ -892,6 +899,12 @@ internal sealed class ControlCenterForm : Form
             InvalidateSurface();
         }
 
+        if (_actionHint is not null && Environment.TickCount64 >= _actionHintUntil)
+        {
+            _actionHint = null;
+            InvalidateSurface();
+        }
+
         // Safety net: if the panel lost the foreground without a Deactivate
         // notification (or never got activated), close it like a system flyout.
         if (_state == PanelState.Shown && _target == 1 && _modalDepth == 0 && !_dragOver
@@ -993,7 +1006,7 @@ internal sealed class ControlCenterForm : Form
         if (In(ShareFolderRect))
             return "folder";
         if (In(ShareClipRect))
-            return "sendclip";
+            return _clipboardBusy ? null : "sendclip";
         return null;
     }
 
@@ -1035,9 +1048,10 @@ internal sealed class ControlCenterForm : Form
                     _controller.PickAndSendFiles();
                     break;
                 case "sendclip":
-                    HideInstantly();
-                    await _controller.SendClipboardTextAsync();
-                    _controller.RequestStatusRefresh();
+                    // Keep the panel open: the push reports its result inline in
+                    // the footer (and still raises a toast), so the user can send
+                    // again or pick another action without reopening the flyout.
+                    await SendClipboardKeepOpenAsync();
                     break;
                 case "mirror":
                     ShowOwnedModal(ShowMultiScreenInfo);
@@ -1060,6 +1074,35 @@ internal sealed class ControlCenterForm : Form
         }
         finally
         {
+            _snap = _controller.GetControlCenterSnapshot();
+            InvalidateSurface();
+        }
+    }
+
+    /// <summary>
+    /// Pushes the clipboard to the phone while leaving the flyout open. The pill
+    /// shows a busy label during the IPC round-trip and the footer reports the
+    /// outcome for a few seconds.
+    /// </summary>
+    private async Task SendClipboardKeepOpenAsync()
+    {
+        if (_clipboardBusy)
+            return;
+
+        _clipboardBusy = true;
+        _actionHint = null;
+        InvalidateSurface();
+        try
+        {
+            var outcome = await _controller.SendClipboardTextAsync();
+            _actionHint = outcome.Message;
+            _actionHintOk = outcome.Ok;
+            _actionHintUntil = Environment.TickCount64 + ActionHintDurationMs;
+        }
+        finally
+        {
+            _clipboardBusy = false;
+            _controller.RequestStatusRefresh();
             _snap = _controller.GetControlCenterSnapshot();
             InvalidateSurface();
         }
@@ -1474,7 +1517,7 @@ internal sealed class ControlCenterForm : Form
 
         DrawPill(g, R(ShareSendRect), "发送文件…", primary: true, enabled: true, hovered: _hover == "send");
         DrawPill(g, R(ShareFolderRect), "打开接收文件夹", primary: false, enabled: true, hovered: _hover == "folder");
-        DrawPill(g, R(ShareClipRect), "发送剪贴板到手机", primary: false, enabled: _snap.ServiceReachable, hovered: _hover == "sendclip");
+        DrawPill(g, R(ShareClipRect), _clipboardBusy ? "发送中…" : "发送剪贴板到手机", primary: false, enabled: _snap.ServiceReachable && !_clipboardBusy, hovered: _hover == "sendclip" && !_clipboardBusy);
     }
 
     private void DrawFooter(Graphics g)
@@ -1485,6 +1528,16 @@ internal sealed class ControlCenterForm : Form
         {
             hint = "松开鼠标即可发送文件";
             color = Accent;
+        }
+        else if (_clipboardBusy)
+        {
+            hint = "正在发送剪贴板…";
+            color = Accent;
+        }
+        else if (_actionHint is not null)
+        {
+            hint = _actionHint;
+            color = _actionHintOk ? Success : Danger;
         }
         else
         {

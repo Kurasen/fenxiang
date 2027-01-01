@@ -35,3 +35,9 @@ internal sealed record ControlCenterSnapshot(
 
     public string PeerDisplayName => string.IsNullOrWhiteSpace(ModemPeer) ? "手机" : ModemPeer;
 }
+
+/// <summary>
+/// Outcome of one "send clipboard to phone" push, surfaced in the control
+/// center footer so the panel can stay open and report what happened.
+/// </summary>
+internal readonly record struct ClipboardSendOutcome(bool Ok, string Message);

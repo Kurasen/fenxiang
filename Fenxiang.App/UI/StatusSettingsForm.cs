@@ -999,7 +999,7 @@ internal sealed class StatusSettingsForm : Form
     /// FenxiangClip receiver through the background service. The service owns
     /// the LAN peer list (discovered over StarRiver 5684) and the TCP push.
     /// </summary>
-    internal async Task SendClipboardTextAsync()
+    internal async Task<ClipboardSendOutcome> SendClipboardTextAsync()
     {
         string text;
         try
@@ -1010,8 +1010,9 @@ internal sealed class StatusSettingsForm : Form
         }
         catch (Exception ex) when (ex is ExternalException or ArgumentException)
         {
-            ShowHint("读取剪贴板失败：" + ex.GetType().Name);
-            return;
+            var readFailed = "读取剪贴板失败：" + ex.GetType().Name;
+            ShowHint(readFailed);
+            return new ClipboardSendOutcome(false, readFailed);
         }
 
         if (text.Length == 0)
@@ -1019,7 +1020,7 @@ internal sealed class StatusSettingsForm : Form
             const string emptyMessage = "剪贴板为空，没有可发送的文本。";
             ShowHint(emptyMessage);
             _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 发送剪贴板", emptyMessage, openDirectory: null));
-            return;
+            return new ClipboardSendOutcome(false, emptyMessage);
         }
 
         if (text.Length > TextSyncProtocol.MaxTextChars)
@@ -1027,7 +1028,7 @@ internal sealed class StatusSettingsForm : Form
             var tooLong = $"剪贴板文本过长（{text.Length} 字，上限 {TextSyncProtocol.MaxTextChars} 字）。";
             ShowHint(tooLong);
             _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 发送剪贴板", tooLong, openDirectory: null));
-            return;
+            return new ClipboardSendOutcome(false, tooLong);
         }
 
         ServiceIpcResponse? response;
@@ -1041,8 +1042,9 @@ internal sealed class StatusSettingsForm : Form
         }
         catch (Exception ex)
         {
-            ShowHint("发送剪贴板失败：" + ex.GetType().Name);
-            return;
+            var sendFailed = "发送剪贴板失败：" + ex.GetType().Name;
+            ShowHint(sendFailed);
+            return new ClipboardSendOutcome(false, sendFailed);
         }
 
         if (response is { Ok: true })
@@ -1053,12 +1055,14 @@ internal sealed class StatusSettingsForm : Form
                 : $"已发送剪贴板文本（{text.Length} 字）到 {target}。";
             ShowHint(body);
             _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 剪贴板已发送", body, openDirectory: null));
+            return new ClipboardSendOutcome(true, body);
         }
         else
         {
             var body = "发送剪贴板失败：" + DescribeTextSendError(response?.Error);
             ShowHint(body);
             _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 剪贴板发送失败", body, openDirectory: null));
+            return new ClipboardSendOutcome(false, body);
         }
     }
 
