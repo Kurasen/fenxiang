@@ -507,6 +507,38 @@ fn describe_error_for_trace(err: &ServiceEngineError) -> String {
     }
 }
 
+/// Configures best-effort TCP keepalive on an established modem socket,
+/// mirroring `ModemShareEngine.cs:1750-1755` / `ModemShareEngine.cs:2985-2995`.
+/// Errors are intentionally ignored so unusual adapters cannot break setup.
+fn configure_modem_tcp_keepalive(stream: &TcpStream) {
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(TDC_KEEPALIVE_TIME_SECS as u64))
+        .with_interval(Duration::from_secs(TDC_KEEPALIVE_INTERVAL_SECS as u64))
+        .with_retries(TDC_KEEPALIVE_RETRIES);
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive);
+}
+
+/// Preserves the numeric WinSock error code (never any address or port) so the
+/// trace can distinguish a refused/reset connect from a timeout.
+fn map_connect_io_error(err: io::Error) -> ServiceEngineError {
+    match err.raw_os_error() {
+        Some(code) => ServiceEngineError::Io(format!("wsa={}", code)),
+        None => ServiceEngineError::from(err),
+    }
+}
+
+/// Secret-free trace label for a failed modem TCP connect/open stage.
+fn describe_connect_error_for_trace(err: &ServiceEngineError) -> String {
+    match err {
+        ServiceEngineError::Timeout(_) => "TimeoutException".to_string(),
+        ServiceEngineError::Cancelled => "OperationCanceledException".to_string(),
+        ServiceEngineError::Io(message) if message.starts_with("wsa=") => {
+            format!("IOException,{}", message)
+        }
+        other => other.type_name().to_string(),
+    }
+}
+
 struct BgGroup {
     cancel: CancellationToken,
     tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -923,20 +955,18 @@ impl TdcChannel {
             let stream = tokio::select! {
                 result = tokio::time::timeout(Duration::from_secs(5), socket.connect(addr)) => {
                     match result {
-                        Ok(res) => res.map_err(ServiceEngineError::from)?,
-                        Err(_) => return Err(ServiceEngineError::Cancelled),
+                        Ok(res) => res.map_err(map_connect_io_error)?,
+                        Err(_) => {
+                            return Err(ServiceEngineError::Timeout(
+                                "connect_timeout".to_string(),
+                            ))
+                        }
                     }
                 }
                 _ = ct.cancelled() => return Err(ServiceEngineError::Cancelled),
             };
             let _ = stream.set_nodelay(true);
-            // Best-effort keepalive configuration matching the reference.
-            let _keepalive = (
-                true,
-                TDC_KEEPALIVE_TIME_SECS,
-                TDC_KEEPALIVE_INTERVAL_SECS,
-                TDC_KEEPALIVE_RETRIES,
-            );
+            configure_modem_tcp_keepalive(&stream);
 
             stage = "write";
             let (mut reader, mut writer) = stream.into_split();
@@ -964,10 +994,24 @@ impl TdcChannel {
             send_raw_ct(&mut writer, &pkt, ct).await?;
 
             stage = "read_head";
+            // Header and body share one 8-second read budget, matching the
+            // reference (`ModemShareEngine.cs:3006-3020`).
+            let read_deadline = Instant::now() + Duration::from_secs(8);
             let mut head = vec![0u8; softbus_modem_framing::CONN_HEAD_SIZE];
-            read_exact_timeout_ct(&mut reader, &mut head, Duration::from_secs(8), ct)
+            let head_remaining = read_deadline.saturating_duration_since(Instant::now());
+            if head_remaining.is_zero() {
+                return Err(ServiceEngineError::Timeout("read_head_timeout".to_string()));
+            }
+            if read_exact_timeout_ct(&mut reader, &mut head, head_remaining, ct)
                 .await
-                .map_err(|_| ServiceEngineError::Cancelled)?;
+                .is_err()
+            {
+                return Err(if ct.is_cancelled() {
+                    ServiceEngineError::Cancelled
+                } else {
+                    ServiceEngineError::Timeout("read_head_timeout".to_string())
+                });
+            }
             let Some(h) = softbus_modem_framing::try_unpack_conn_header(&head) else {
                 if let Some(t) = &trace {
                     let _ = t("modem_tdc_fail:bad_header");
@@ -979,9 +1023,20 @@ impl TdcChannel {
             let len = h.len as usize;
             let mut enc_rsp = vec![0u8; len];
             if len > 0 {
-                read_exact_timeout_ct(&mut reader, &mut enc_rsp, Duration::from_secs(8), ct)
+                let body_remaining = read_deadline.saturating_duration_since(Instant::now());
+                if body_remaining.is_zero() {
+                    return Err(ServiceEngineError::Timeout("read_body_timeout".to_string()));
+                }
+                if read_exact_timeout_ct(&mut reader, &mut enc_rsp, body_remaining, ct)
                     .await
-                    .map_err(|_| ServiceEngineError::Cancelled)?;
+                    .is_err()
+                {
+                    return Err(if ct.is_cancelled() {
+                        ServiceEngineError::Cancelled
+                    } else {
+                        ServiceEngineError::Timeout("read_body_timeout".to_string())
+                    });
+                }
             }
             let (plain_rsp, _) =
                 SoftBusModemCrypto::decrypt_with_key_index(lnn_session_key, &enc_rsp)
@@ -1016,7 +1071,7 @@ impl TdcChannel {
                     let _ = t(&format!(
                         "modem_tdc_fail:{}:{}",
                         stage,
-                        err.type_name()
+                        describe_connect_error_for_trace(&err)
                     ));
                 }
                 None
@@ -4403,13 +4458,18 @@ impl ModemShareEngine {
             let stream = tokio::select! {
                 result = tokio::time::timeout(Duration::from_secs(5), socket.connect(go_addr)) => {
                     match result {
-                        Ok(res) => res.map_err(ServiceEngineError::from)?,
-                        Err(_) => return Err(ServiceEngineError::Cancelled),
+                        Ok(res) => res.map_err(map_connect_io_error)?,
+                        Err(_) => {
+                            return Err(ServiceEngineError::Timeout(
+                                "connect_timeout".to_string(),
+                            ))
+                        }
                     }
                 }
                 _ = ct.cancelled() => return Err(ServiceEngineError::Cancelled),
             };
             let _ = stream.set_nodelay(true);
+            configure_modem_tcp_keepalive(&stream);
             let (mut read_half, mut write_half) = stream.into_split();
             let p2p_auth_seq = random_i32_range(1_000_000, 999_999_999) & !1;
             let p2p_conn_seq = AtomicI64::new(0);
@@ -4583,7 +4643,7 @@ impl ModemShareEngine {
                 self.trace(&format!(
                     "modem_gc_p2p_auth_hs_fail:{}:{}",
                     stage,
-                    err.type_name()
+                    describe_connect_error_for_trace(&err)
                 ));
                 Ok(None)
             }

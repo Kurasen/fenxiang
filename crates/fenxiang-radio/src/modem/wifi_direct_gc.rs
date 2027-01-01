@@ -341,13 +341,15 @@ impl ModemWifiDirectGcClient {
         let table = AdapterTable::load()?;
 
         for i in 0..list.count() {
-            let info = list.get(i)?;
+            let Some(info) = list.get(i) else { continue };
             let description = wide_slice_to_string(&info.strInterfaceDescription);
             if is_wifi_direct_description(&description) {
                 continue;
             }
 
-            let adapter = find_adapter_by_guid(&table, info.InterfaceGuid)?;
+            let Some(adapter) = find_adapter_by_guid(&table, info.InterfaceGuid) else {
+                continue;
+            };
 
             let mac_len = adapter.PhysicalAddressLength as usize;
             if mac_len != 6 {

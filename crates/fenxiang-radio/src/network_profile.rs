@@ -5,6 +5,9 @@
 //! on any failure.
 
 use std::collections::HashSet;
+#[cfg(windows)]
+use std::ffi::c_void;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -79,6 +82,142 @@ fn wwan_adapter_id_for_profile(profile: &ConnectionProfile) -> Result<Option<Ada
     Ok(Some(guid_to_bytes(&adapter_id)))
 }
 
+/// RAII listener for native network topology changes (IP interface and unicast
+/// IPv4 address notifications), replacing event-driven `NetworkChange` parity
+/// with `Fenxiang.App/Service/ServiceBackgroundRunner.cs:114-122`.
+///
+/// The callback context is heap-allocated and only released after
+/// `CancelMibChangeNotify2` has synchronized with any in-flight callback, so
+/// there is no use-after-free window during `Drop`.
+pub struct NetworkChangeWatcher {
+    #[cfg(windows)]
+    context: Option<Box<Arc<dyn Fn() + Send + Sync>>>,
+    #[cfg(windows)]
+    interface_handle: Option<windows::Win32::Foundation::HANDLE>,
+    #[cfg(windows)]
+    address_handle: Option<windows::Win32::Foundation::HANDLE>,
+}
+
+// SAFETY: the callback context is only read by the OS notification callback
+// and is released strictly after `CancelMibChangeNotify2` has waited for any
+// in-flight callbacks to exit.
+unsafe impl Send for NetworkChangeWatcher {}
+unsafe impl Sync for NetworkChangeWatcher {}
+
+impl NetworkChangeWatcher {
+    /// Registers native topology notifications. Returns the Win32 error code
+    /// when registration fails; the caller can fall back to polling.
+    pub fn start<F>(callback: F) -> Result<Self, u32>
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        Self::start_with_callback(Arc::new(callback))
+    }
+
+    #[cfg(windows)]
+    fn start_with_callback(callback: Arc<dyn Fn() + Send + Sync>) -> Result<Self, u32> {
+        use windows::Win32::Foundation::{HANDLE, ERROR_SUCCESS};
+        use windows::Win32::NetworkManagement::IpHelper::{
+            CancelMibChangeNotify2, NotifyIpInterfaceChange, NotifyUnicastIpAddressChange,
+        };
+        use windows::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC};
+
+        let raw = Box::into_raw(Box::new(callback));
+        let context = raw as *const c_void;
+
+        let mut interface_handle = HANDLE::default();
+        let iface_err = unsafe {
+            NotifyIpInterfaceChange(
+                AF_UNSPEC,
+                Some(on_ip_interface_change),
+                Some(context),
+                0u8,
+                &mut interface_handle,
+            )
+        };
+        if iface_err != ERROR_SUCCESS {
+            drop(unsafe { Box::from_raw(raw) });
+            return Err(iface_err.0);
+        }
+
+        let mut address_handle = HANDLE::default();
+        let addr_err = unsafe {
+            NotifyUnicastIpAddressChange(
+                AF_INET,
+                Some(on_unicast_address_change),
+                Some(context),
+                0u8,
+                &mut address_handle,
+            )
+        };
+        if addr_err != ERROR_SUCCESS {
+            let _ = unsafe { CancelMibChangeNotify2(interface_handle) };
+            drop(unsafe { Box::from_raw(raw) });
+            return Err(addr_err.0);
+        }
+
+        Ok(Self {
+            context: Some(unsafe { Box::from_raw(raw) }),
+            interface_handle: Some(interface_handle),
+            address_handle: Some(address_handle),
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn start_with_callback(_callback: Arc<dyn Fn() + Send + Sync>) -> Result<Self, u32> {
+        Ok(Self {})
+    }
+
+    #[cfg(windows)]
+    fn stop(&mut self) {
+        use windows::Win32::NetworkManagement::IpHelper::CancelMibChangeNotify2;
+
+        if let Some(handle) = self.interface_handle.take() {
+            let _ = unsafe { CancelMibChangeNotify2(handle) };
+        }
+        if let Some(handle) = self.address_handle.take() {
+            let _ = unsafe { CancelMibChangeNotify2(handle) };
+        }
+        // `CancelMibChangeNotify2` waits for in-flight callbacks to finish, so
+        // the callback context can now be released safely.
+        let _ = self.context.take();
+    }
+}
+
+#[cfg(windows)]
+impl Drop for NetworkChangeWatcher {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(windows)]
+unsafe fn invoke_network_change_callback(callercontext: *const c_void) {
+    if callercontext.is_null() {
+        return;
+    }
+    let callback = unsafe { &*(callercontext as *const Arc<dyn Fn() + Send + Sync>) };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback()));
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn on_ip_interface_change(
+    callercontext: *const c_void,
+    _row: *const windows::Win32::NetworkManagement::IpHelper::MIB_IPINTERFACE_ROW,
+    _notification_type: windows::Win32::NetworkManagement::IpHelper::MIB_NOTIFICATION_TYPE,
+) {
+    invoke_network_change_callback(callercontext);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn on_unicast_address_change(
+    callercontext: *const c_void,
+    _row: *const windows::Win32::NetworkManagement::IpHelper::MIB_UNICASTIPADDRESS_ROW,
+    _notification_type: windows::Win32::NetworkManagement::IpHelper::MIB_NOTIFICATION_TYPE,
+) {
+    invoke_network_change_callback(callercontext);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +244,17 @@ mod tests {
     fn invalidate_cache_is_safe() {
         invalidate_cache();
         invalidate_cache();
+    }
+
+    #[test]
+    fn network_change_watcher_start_and_drop_lifecycle_is_safe() {
+        let watcher = NetworkChangeWatcher::start(|| {});
+        if let Ok(watcher) = watcher {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(watcher);
+        }
+        // A second watcher must register/drop cleanly too (nothing leaked).
+        let second = NetworkChangeWatcher::start(|| {});
+        drop(second);
     }
 }

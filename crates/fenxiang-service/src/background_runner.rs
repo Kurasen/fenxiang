@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -37,7 +37,7 @@ use crate::share_send_engine::{SendResult, ShareSendEngine};
 use crate::user_session_notifier::UserSessionNotifier;
 use crate::{CancellationToken, ServiceEngineError};
 
-const NETWORK_DEBOUNCE: Duration = Duration::from_millis(3000);
+const NETWORK_DEBOUNCE: Duration = Duration::from_millis(1000);
 const SEND_DEBOUNCE: Duration = Duration::from_millis(400);
 const TRAY_ALIVE_WINDOW: Duration = Duration::from_secs(10);
 const LAN_TX_SCAN_WAIT: Duration = Duration::from_millis(1500);
@@ -213,6 +213,8 @@ struct RunnerInner {
     lifetime: CancellationToken,
     trace_lock: Mutex<()>,
     network_change_generation: AtomicI64,
+    modem_connecting: AtomicBool,
+    deferred_network_change: AtomicBool,
     runtime_handle: Mutex<Option<tokio::runtime::Handle>>,
 }
 
@@ -313,6 +315,32 @@ pub struct BackgroundRunner {
     inner: Arc<RunnerInner>,
 }
 
+/// Marks a communication-sharing connect attempt as in flight so background
+/// receive reconciliation does not tear down BLE/LAN state mid-handshake.
+/// Dropping re-enables reconciliation and replays one deferred network change.
+struct ModemConnectGuard {
+    inner: Arc<RunnerInner>,
+}
+
+impl ModemConnectGuard {
+    fn new(inner: Arc<RunnerInner>) -> Self {
+        inner.modem_connecting.store(true, Ordering::SeqCst);
+        Self { inner }
+    }
+}
+
+impl Drop for ModemConnectGuard {
+    fn drop(&mut self) {
+        self.inner.modem_connecting.store(false, Ordering::SeqCst);
+        if self.inner.deferred_network_change.swap(false, Ordering::SeqCst) {
+            BackgroundRunner {
+                inner: Arc::clone(&self.inner),
+            }
+            .on_network_changed();
+        }
+    }
+}
+
 /// Static facade mirroring `ServiceBackgroundRunner.RunAsync(ct)`.
 pub struct ServiceBackgroundRunner;
 
@@ -362,6 +390,8 @@ impl BackgroundRunner {
                 lifetime: CancellationToken::new(),
                 trace_lock: Mutex::new(()),
                 network_change_generation: AtomicI64::new(0),
+                modem_connecting: AtomicBool::new(false),
+                deferred_network_change: AtomicBool::new(false),
                 runtime_handle: Mutex::new(runtime_handle),
             }),
         })
@@ -394,6 +424,7 @@ impl BackgroundRunner {
 
         let mut server: Option<ServiceIpcServer> = None;
         let mut watcher: Option<tokio::task::JoinHandle<()>> = None;
+        let mut network_watcher: Option<network_profile::NetworkChangeWatcher> = None;
 
         let run_result: Result<(), ServiceEngineError> = async {
             let cleaned_routes =
@@ -467,29 +498,45 @@ impl BackgroundRunner {
             self.start_lan_channel();
             self.start_receive_async(&ct).await?;
 
-            // Poll topology changes (read-only) to drive the same debounced
-            // receive-channel reconciliation as the C# network events.
+            // Native topology-change notifications drive the same debounced
+            // receive-channel reconciliation as the C# NetworkChange events.
+            // Fall back to a cache-invalidating poll only if registration fails.
             {
                 let weak = Arc::downgrade(&inner);
-                let lifetime = inner.lifetime.clone();
-                let ct_loop = ct.clone();
-                watcher = Some(tokio::spawn(async move {
-                    let mut last_signature = subnet_signature();
-                    loop {
-                        tokio::select! {
-                            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                            _ = lifetime.cancelled() => break,
-                            _ = ct_loop.cancelled() => break,
-                        }
-                        let signature = subnet_signature();
-                        if signature != last_signature {
-                            last_signature = signature;
-                            if let Some(inner) = weak.upgrade() {
-                                BackgroundRunner { inner }.on_network_changed();
-                            }
-                        }
+                let start_result = network_profile::NetworkChangeWatcher::start(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        BackgroundRunner { inner }.on_network_changed();
                     }
-                }));
+                });
+                match start_result {
+                    Ok(native_watcher) => {
+                        network_watcher = Some(native_watcher);
+                    }
+                    Err(_) => {
+                        inner.write_trace("network_change_poll_fallback");
+                        let weak = Arc::downgrade(&inner);
+                        let lifetime = inner.lifetime.clone();
+                        let ct_loop = ct.clone();
+                        watcher = Some(tokio::spawn(async move {
+                            let mut last_signature = subnet_signature();
+                            loop {
+                                tokio::select! {
+                                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                                    _ = lifetime.cancelled() => break,
+                                    _ = ct_loop.cancelled() => break,
+                                }
+                                network_filter::invalidate_cache();
+                                let signature = subnet_signature();
+                                if signature != last_signature {
+                                    last_signature = signature;
+                                    if let Some(inner) = weak.upgrade() {
+                                        BackgroundRunner { inner }.on_network_changed();
+                                    }
+                                }
+                            }
+                        }));
+                    }
+                }
             }
 
             ct.cancelled().await;
@@ -500,6 +547,7 @@ impl BackgroundRunner {
         if let Some(handle) = watcher.take() {
             handle.abort();
         }
+        drop(network_watcher.take());
         if let Some(mut ipc_server) = server.take() {
             ipc_server.dispose();
         }
@@ -612,6 +660,7 @@ impl BackgroundRunner {
         let Some(modem) = self.modem_arc() else {
             return ServiceIpcResponse::failure("modem_unavailable");
         };
+        let _connect_guard = ModemConnectGuard::new(Arc::clone(&self.inner));
         let cfg = self.inner.config_snapshot();
         let device_name = if cfg.device_name.trim().is_empty() {
             std::env::var("COMPUTERNAME").unwrap_or_default()
@@ -1429,6 +1478,12 @@ impl BackgroundRunner {
             if self.inner.lock_state().sending {
                 return Ok(());
             }
+            if self.inner.modem_connecting.load(Ordering::SeqCst) {
+                self.inner
+                    .deferred_network_change
+                    .store(true, Ordering::SeqCst);
+                return Ok(());
+            }
             let config = self.inner.config_snapshot();
             let subnets = RunnerInner::active_subnet_count();
             let has_lan = self.inner.has_lan_channel();
@@ -1691,6 +1746,35 @@ mod tests {
             .enable_all()
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn reconcile_defers_while_modem_connecting_and_resumes_after_guard_drop() {
+        assert_eq!(NETWORK_DEBOUNCE, Duration::from_millis(1000));
+        let rt = runtime();
+        rt.block_on(async {
+            let dir = TempDir::new();
+            let runner = BackgroundRunner::with_data_dir(&dir.path_str()).unwrap();
+            let guard = ModemConnectGuard::new(Arc::clone(&runner.inner));
+            assert!(runner.inner.modem_connecting.load(Ordering::SeqCst));
+            assert!(!runner.inner.deferred_network_change.load(Ordering::SeqCst));
+
+            runner
+                .reconcile_receive_channel_async(&runner.inner.lifetime)
+                .await;
+            assert!(
+                runner.inner.deferred_network_change.load(Ordering::SeqCst),
+                "reconcile must defer while a modem connect is in flight"
+            );
+
+            drop(guard);
+            assert!(!runner.inner.modem_connecting.load(Ordering::SeqCst));
+            assert!(
+                !runner.inner.deferred_network_change.load(Ordering::SeqCst),
+                "guard drop must consume the deferred network change"
+            );
+            runner.inner.lifetime.cancel();
+        });
     }
 
     #[test]
