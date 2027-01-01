@@ -17,6 +17,9 @@ internal sealed class ControlCenterForm : Form
 {
     private const int W = 420;
     private const int H = 744;
+    private const int EdgeMargin = 8;
+    private const int AnimMs = 170;
+    private const int TrayToggleDebounceMs = 450;
 
     private static readonly Color BgColor = Color.FromArgb(239, 242, 247);
     private static readonly Color CardColor = Color.White;
@@ -49,8 +52,17 @@ internal sealed class ControlCenterForm : Form
     private static readonly Rectangle ShareSendRect = new(34, 656, 128, 32);
     private static readonly Rectangle ShareFolderRect = new(176, 656, 156, 32);
 
+    private enum PanelState
+    {
+        Hidden,
+        Showing,
+        Visible,
+        Hiding,
+    }
+
     private readonly StatusSettingsForm _controller;
     private readonly System.Windows.Forms.Timer _uiTimer;
+    private readonly System.Windows.Forms.Timer _animTimer;
     private readonly Font _titleFont = new("Microsoft YaHei UI", 15.5F, FontStyle.Bold);
     private readonly Font _cardTitleFont = new("Microsoft YaHei UI", 11F, FontStyle.Bold);
     private readonly Font _bodyBoldFont = new("Microsoft YaHei UI", 10.2F, FontStyle.Bold);
@@ -62,21 +74,37 @@ internal sealed class ControlCenterForm : Form
     private ControlCenterSnapshot _snap;
     private string? _hover;
     private bool _allowExit;
+    private bool _allowVisible;
+    private bool _headlessStarted;
+    private bool _dragOver;
+    private bool _seenForeground;
+
+    private PanelState _state = PanelState.Hidden;
+    private int _finalX;
+    private int _finalY;
+    private int _hiddenY;
+    private int _animFromY;
+    private int _animToY;
+    private long _animStartTick;
+    private bool _animHideAfter;
+    private long _lastAutoHideAt;
+    private int _modalDepth;
 
     public ControlCenterForm(StatusSettingsForm controller)
     {
         _controller = controller;
-        _controller.AttachControlCenter(ShowFromTray, ExitFromTray);
+        _controller.AttachControlCenter(ShowPanel, ToggleFromTray, ExitFromTray);
         _snap = _controller.GetControlCenterSnapshot();
 
         Text = "Fenxiang 控制中心";
         FormBorderStyle = FormBorderStyle.None;
-        StartPosition = FormStartPosition.CenterScreen;
+        StartPosition = FormStartPosition.Manual;
         ClientSize = new Size(W, H);
         AutoScaleMode = AutoScaleMode.None;
         DoubleBuffered = true;
         BackColor = BgColor;
-        ShowInTaskbar = true;
+        ShowInTaskbar = false;
+        TopMost = true;
         AllowDrop = true;
         Icon = controller.Icon;
         SetStyle(
@@ -89,26 +117,13 @@ internal sealed class ControlCenterForm : Form
         UpdateRoundedRegion();
 
         _uiTimer = new System.Windows.Forms.Timer { Interval = 700 };
-        _uiTimer.Tick += (_, _) =>
-        {
-            var fresh = _controller.GetControlCenterSnapshot();
-            if (!Equals(fresh, _snap))
-            {
-                _snap = fresh;
-                Invalidate();
-            }
-        };
+        _uiTimer.Tick += (_, _) => OnUiTick();
         _uiTimer.Start();
 
-        Shown += (_, _) =>
-        {
-            _controller.BeginHeadless();
-            _snap = _controller.GetControlCenterSnapshot();
-            Invalidate();
-        };
-        FormClosing += OnFormClosing;
+        _animTimer = new System.Windows.Forms.Timer { Interval = 15 };
+        _animTimer.Tick += (_, _) => OnAnimTick();
+
         MouseMove += OnMouseMove;
-        MouseDown += OnMouseDown;
         MouseLeave += (_, _) =>
         {
             if (_hover is not null)
@@ -129,10 +144,15 @@ internal sealed class ControlCenterForm : Form
         DragEnter += (_, e) =>
         {
             if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
+            {
+                _dragOver = true;
                 e.Effect = DragDropEffects.Copy;
+            }
         };
+        DragLeave += (_, _) => _dragOver = false;
         DragDrop += async (_, e) =>
         {
+            _dragOver = false;
             if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths)
             {
                 var files = paths.Where(File.Exists).ToArray();
@@ -140,6 +160,8 @@ internal sealed class ControlCenterForm : Form
                     await _controller.EnqueueSendAsync(files);
             }
         };
+
+        FormClosing += OnFormClosing;
     }
 
     protected override CreateParams CreateParams
@@ -147,9 +169,246 @@ internal sealed class ControlCenterForm : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
+            cp.ClassStyle |= 0x20000;  // CS_DROPSHADOW
+            cp.ExStyle |= 0x00000080;  // WS_EX_TOOLWINDOW: no taskbar button, no Alt+Tab entry
             return cp;
         }
+    }
+
+    /// <summary>
+    /// The panel is a tray flyout, not a regular window: it must stay hidden when the
+    /// app starts and only appear through <see cref="ShowPanel"/>. Anything else that
+    /// tries to make the form visible is ignored.
+    /// </summary>
+    protected override void SetVisibleCore(bool value)
+    {
+        if (value && !_allowVisible)
+        {
+            EnsureHiddenStarted();
+            value = false;
+        }
+
+        base.SetVisibleCore(value);
+    }
+
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        _seenForeground = true;
+    }
+
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        if (_state == PanelState.Visible && _modalDepth == 0)
+            HidePanel(autoHide: true);
+    }
+
+    /// <summary>Creates the handle and starts the tray/controller work without showing the panel.</summary>
+    internal void StartHidden()
+    {
+        EnsureHiddenStarted();
+    }
+
+    private void EnsureHiddenStarted()
+    {
+        if (!IsHandleCreated)
+            CreateHandle();
+        if (_headlessStarted)
+            return;
+        _headlessStarted = true;
+        // Defer until the message loop is running so awaits resume on the UI thread.
+        BeginInvoke(new Action(() =>
+        {
+            if (IsDisposed)
+                return;
+            _controller.BeginHeadless();
+            _snap = _controller.GetControlCenterSnapshot();
+            Invalidate();
+            // A cold start (double click / "send to") should show feedback right
+            // away; after that the panel only opens from the tray icon.
+            ShowPanel();
+        }));
+    }
+
+    /// <summary>Slides the panel up from the bottom-right corner, above the taskbar.</summary>
+    internal void ShowPanel()
+    {
+        if (IsDisposed)
+            return;
+
+        if (_state == PanelState.Visible)
+        {
+            ActivatePanel();
+            return;
+        }
+
+        if (_state == PanelState.Showing)
+            return;
+
+        ComputePlacement();
+        _snap = _controller.GetControlCenterSnapshot();
+        Invalidate();
+
+        if (_state == PanelState.Hiding)
+        {
+            // Re-open while it is still sliding out: slide back from where it is.
+            _state = PanelState.Showing;
+            ActivatePanel();
+            StartAnimation(_finalY, hideAfter: false);
+            return;
+        }
+
+        _allowVisible = true;
+        _state = PanelState.Showing;
+        _seenForeground = false;
+        Location = new Point(_finalX, _hiddenY);
+        Show();
+        ActivatePanel();
+        StartAnimation(_finalY, hideAfter: false);
+    }
+
+    /// <summary>Tray icon left click: open when hidden, slide away when already open.</summary>
+    internal void ToggleFromTray()
+    {
+        if (IsDisposed)
+            return;
+
+        if (_state is PanelState.Showing or PanelState.Visible)
+        {
+            HidePanel(autoHide: false);
+            return;
+        }
+
+        if (_state == PanelState.Hiding)
+            return;
+
+        // Clicking the tray icon first deactivates the open panel, which already makes
+        // it slide away. Treat that same click as "close" instead of re-opening it.
+        if (Environment.TickCount64 - _lastAutoHideAt < TrayToggleDebounceMs)
+            return;
+
+        ShowPanel();
+    }
+
+    internal void ExitFromTray()
+    {
+        _allowExit = true;
+        _animTimer.Stop();
+        Close();
+    }
+
+    private void OnFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            HidePanel(autoHide: false);
+        }
+    }
+
+    private void ComputePlacement()
+    {
+        var screen = Screen.PrimaryScreen ?? Screen.AllScreens[0];
+        var work = screen.WorkingArea;
+        var bounds = screen.Bounds;
+
+        var x = work.Right - W - EdgeMargin;
+        var y = work.Bottom - H - EdgeMargin;
+        if (y < work.Top + EdgeMargin)
+            y = work.Top + EdgeMargin;
+        if (x < work.Left + EdgeMargin)
+            x = work.Left + EdgeMargin;
+
+        _finalX = x;
+        _finalY = y;
+        // Off-screen resting spot for the slide animations (fully below the screen edge).
+        _hiddenY = Math.Max(_finalY + H + 16, bounds.Bottom);
+    }
+
+    private void StartAnimation(int toY, bool hideAfter)
+    {
+        _animFromY = Top;
+        _animToY = toY;
+        _animHideAfter = hideAfter;
+        _animStartTick = Environment.TickCount64;
+        _animTimer.Stop();
+        _animTimer.Start();
+    }
+
+    private void OnAnimTick()
+    {
+        var elapsed = Environment.TickCount64 - _animStartTick;
+        var t = Math.Clamp(elapsed / (double)AnimMs, 0.0, 1.0);
+        var eased = 1.0 - Math.Pow(1.0 - t, 3.0); // easeOutCubic
+        var y = (int)Math.Round(_animFromY + (_animToY - _animFromY) * eased);
+        if (Top != y)
+            Location = new Point(_finalX, y);
+
+        if (t < 1.0)
+            return;
+
+        _animTimer.Stop();
+        if (_animHideAfter)
+        {
+            _state = PanelState.Hidden;
+            _allowVisible = false;
+            _hover = null;
+            Hide();
+        }
+        else if (_state == PanelState.Showing)
+        {
+            _state = PanelState.Visible;
+        }
+    }
+
+    private void HidePanel(bool autoHide)
+    {
+        if (IsDisposed)
+            return;
+        if (_state is PanelState.Hidden or PanelState.Hiding)
+            return;
+
+        if (autoHide)
+            _lastAutoHideAt = Environment.TickCount64;
+
+        if (!Visible)
+        {
+            _state = PanelState.Hidden;
+            return;
+        }
+
+        ComputePlacement();
+        _state = PanelState.Hiding;
+        _hover = null;
+        Invalidate();
+        StartAnimation(_hiddenY, hideAfter: true);
+    }
+
+    private void HideInstantly()
+    {
+        _animTimer.Stop();
+        _state = PanelState.Hidden;
+        _allowVisible = false;
+        _hover = null;
+        if (Visible)
+            Hide();
+    }
+
+    private void OnUiTick()
+    {
+        var fresh = _controller.GetControlCenterSnapshot();
+        if (!Equals(fresh, _snap))
+        {
+            _snap = fresh;
+            Invalidate();
+        }
+
+        // Safety net: if the panel lost the foreground without a Deactivate
+        // notification (or never got activated), close it like a system flyout.
+        if (_state == PanelState.Visible && _modalDepth == 0 && !_dragOver
+            && _seenForeground && GetForegroundWindow() != Handle)
+            HidePanel(autoHide: true);
     }
 
     protected override void Dispose(bool disposing)
@@ -158,6 +417,8 @@ internal sealed class ControlCenterForm : Form
         {
             _uiTimer.Stop();
             _uiTimer.Dispose();
+            _animTimer.Stop();
+            _animTimer.Dispose();
             _titleFont.Dispose();
             _cardTitleFont.Dispose();
             _bodyBoldFont.Dispose();
@@ -181,40 +442,29 @@ internal sealed class ControlCenterForm : Form
         old?.Dispose();
     }
 
-    internal void ShowFromTray()
+    private void ActivatePanel()
     {
-        if (IsDisposed)
+        Activate();
+        if (!IsHandleCreated || GetForegroundWindow() == Handle)
             return;
 
-        ShowInTaskbar = true;
-        if (!Visible)
-            Show();
-        if (WindowState == FormWindowState.Minimized)
-            WindowState = FormWindowState.Normal;
-        _snap = _controller.GetControlCenterSnapshot();
-        Invalidate();
-        Activate();
-        BringToFront();
-    }
-
-    internal void ExitFromTray()
-    {
-        _allowExit = true;
-        Close();
-    }
-
-    private void HideToTray()
-    {
-        Hide();
-        ShowInTaskbar = false;
-    }
-
-    private void OnFormClosing(object? sender, FormClosingEventArgs e)
-    {
-        if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
+        // The panel is opened from a tray click, which normally grants foreground
+        // rights; attaching to the current foreground thread makes it reliable even
+        // when the click and the Show() are slightly apart in time.
+        var foreground = GetForegroundWindow();
+        var foregroundThread = foreground != IntPtr.Zero ? GetWindowThreadProcessId(foreground, out _) : 0;
+        var currentThread = GetCurrentThreadId();
+        var attached = foregroundThread != 0 && foregroundThread != currentThread
+            && AttachThreadInput(currentThread, foregroundThread, true);
+        try
         {
-            e.Cancel = true;
-            HideToTray();
+            BringWindowToTop(Handle);
+            SetForegroundWindow(Handle);
+        }
+        finally
+        {
+            if (attached)
+                AttachThreadInput(currentThread, foregroundThread, false);
         }
     }
 
@@ -256,29 +506,34 @@ internal sealed class ControlCenterForm : Form
             switch (action)
             {
                 case "settings":
+                    HideInstantly();
                     _controller.ShowSettingsWindow();
                     break;
                 case "close":
-                    HideToTray();
+                    HidePanel(autoHide: false);
                     break;
                 case "folder":
+                    HideInstantly();
                     _controller.OpenReceiveFolder();
                     break;
                 case "send":
+                    HideInstantly();
                     _controller.PickAndSendFiles();
                     break;
                 case "mirror":
-                    ShowMultiScreenInfo();
+                    ShowOwnedModal(ShowMultiScreenInfo);
                     break;
                 case "modem_toggle":
                     await _controller.ToggleModemAsync();
                     _controller.RequestStatusRefresh();
                     break;
                 case "modem_bind":
+                    HideInstantly();
                     await _controller.OpenModemBindDialogAsync();
                     _controller.RequestStatusRefresh();
                     break;
                 case "modem_unbind":
+                    HideInstantly();
                     await _controller.UnbindModemAsync();
                     _controller.RequestStatusRefresh();
                     break;
@@ -287,7 +542,27 @@ internal sealed class ControlCenterForm : Form
         finally
         {
             _snap = _controller.GetControlCenterSnapshot();
-            Invalidate();
+            if (!IsDisposed)
+                Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// Shows a modal dialog on top of the panel. The panel itself is deactivated while the
+    /// dialog is up, so suppress the flyout auto-close and re-activate afterwards.
+    /// </summary>
+    private void ShowOwnedModal(Action show)
+    {
+        _modalDepth++;
+        try
+        {
+            show();
+        }
+        finally
+        {
+            _modalDepth--;
+            if (_state == PanelState.Visible && IsHandleCreated && !IsDisposed)
+                ActivatePanel();
         }
     }
 
@@ -317,19 +592,22 @@ internal sealed class ControlCenterForm : Form
     }
 
     [DllImport("user32.dll")]
-    private static extern bool ReleaseCapture();
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    private static extern IntPtr GetForegroundWindow();
 
-    private void OnMouseDown(object? sender, MouseEventArgs e)
-    {
-        if (e.Button != MouseButtons.Left || e.Y > 76 || HitTest(e.Location) is not null)
-            return;
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
 
-        ReleaseCapture();
-        SendMessage(Handle, 0xA1, (IntPtr)0x2, IntPtr.Zero); // WM_NCLBUTTONDOWN, HTCAPTION
-    }
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
 
     protected override void OnPaint(PaintEventArgs e)
     {

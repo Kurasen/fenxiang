@@ -1409,11 +1409,15 @@ internal static class Program
                 return 0;
             }
 
-            MessageBox.Show(
-                "Fenxiang 已在运行。",
-                "Fenxiang",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+            // Second launch: ask the running tray to slide out its control center.
+            if (!TrySignalShowControlCenter())
+            {
+                MessageBox.Show(
+                    "Fenxiang 已在运行，请点击任务栏右下角的托盘图标打开控制中心。",
+                    "Fenxiang",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
             return 0;
         }
 
@@ -1423,12 +1427,75 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        using var showCenterEvent = CreateShowControlCenterEvent();
         using var controller = new StatusSettingsForm(shellSendPaths, serviceMode, startupHint);
         using var mainForm = new ControlCenterForm(controller);
-        Application.Run(mainForm);
+        mainForm.StartHidden();
+        RegisteredWaitHandle? showRegistration = null;
+        if (showCenterEvent is not null)
+        {
+            showRegistration = ThreadPool.RegisterWaitForSingleObject(
+                showCenterEvent,
+                (_, _) =>
+                {
+                    try
+                    {
+                        if (!mainForm.IsDisposed && mainForm.IsHandleCreated)
+                            mainForm.BeginInvoke(new Action(mainForm.ShowPanel));
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                    catch (InvalidOperationException)
+                    {
+                    }
+                },
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+
+        try
+        {
+            Application.Run(mainForm);
+        }
+        finally
+        {
+            showRegistration?.Unregister(null);
+        }
+
         GC.KeepAlive(mutex);
         mutex?.Dispose();
         return 0;
+    }
+
+    private const string ShowControlCenterEventName = @"Local\Fenxiang_ShowControlCenter";
+
+    private static EventWaitHandle? CreateShowControlCenterEvent()
+    {
+        try
+        {
+            return new EventWaitHandle(false, EventResetMode.AutoReset, ShowControlCenterEventName);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+        {
+            StartupLog.Write("show_event.create_failed:" + ex.GetType().Name);
+            return null;
+        }
+    }
+
+    private static bool TrySignalShowControlCenter()
+    {
+        try
+        {
+            using var handle = EventWaitHandle.OpenExisting(ShowControlCenterEventName);
+            return handle.Set();
+        }
+        catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException or UnauthorizedAccessException or IOException)
+        {
+            StartupLog.Write("show_event.signal_failed:" + ex.GetType().Name);
+            return false;
+        }
     }
 
     private static void OnThreadException(

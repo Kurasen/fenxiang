@@ -67,7 +67,9 @@ internal sealed class StatusSettingsForm : Form
     private ServiceStatusSnapshot? _lastStatus;
     private readonly IReadOnlyList<string>? _shellSendPaths;
     private Action? _openMainOverride;
+    private Action? _toggleMainOverride;
     private Action? _exitOverride;
+    private readonly System.Windows.Forms.Timer _trayClickTimer;
 
     private long? _lastReceivedSequence;
     private long? _lastSendEventSequence;
@@ -312,12 +314,21 @@ internal sealed class StatusSettingsForm : Form
             ContextMenuStrip = _trayMenu,
             Visible = false,
         };
+        // Debounce left clicks so a double click toggles the tray panel only once
+        // instead of opening and immediately closing it again.
+        _trayClickTimer = new System.Windows.Forms.Timer(_trayComponents) { Interval = 180 };
+        _trayClickTimer.Tick += (_, _) =>
+        {
+            _trayClickTimer.Stop();
+            ToggleMainWindow();
+        };
         _trayIcon.MouseClick += (_, e) =>
         {
-            if (e.Button == MouseButtons.Left)
-                ShowMainWindow();
+            if (e.Button != MouseButtons.Left)
+                return;
+            _trayClickTimer.Stop();
+            _trayClickTimer.Start();
         };
-        _trayIcon.MouseDoubleClick += (_, _) => ShowMainWindow();
 
         FormClosing += OnMainFormClosing;
         FormClosed += (_, _) =>
@@ -1025,6 +1036,17 @@ internal sealed class StatusSettingsForm : Form
         ShowSettingsWindow();
     }
 
+    private void ToggleMainWindow()
+    {
+        if (_toggleMainOverride is not null)
+        {
+            _toggleMainOverride();
+            return;
+        }
+
+        ShowMainWindow();
+    }
+
     internal void ShowSettingsWindow()
     {
         ShowInTaskbar = true;
@@ -1039,9 +1061,10 @@ internal sealed class StatusSettingsForm : Form
     /// all background polling stay in this form, which is only shown when the user
     /// opens the full settings window from the control center.
     /// </summary>
-    internal void AttachControlCenter(Action openMain, Action exitApp)
+    internal void AttachControlCenter(Action openMain, Action toggleMain, Action exitApp)
     {
         _openMainOverride = openMain;
+        _toggleMainOverride = toggleMain;
         _exitOverride = exitApp;
     }
 
@@ -1212,7 +1235,6 @@ internal sealed class StatusSettingsForm : Form
             return;
         }
 
-        ShowMainWindow();
         await OpenModemBindDialogAsync().ConfigureAwait(true);
     }
 
