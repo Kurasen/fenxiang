@@ -1441,7 +1441,15 @@ internal static class Program
                     try
                     {
                         if (!mainForm.IsDisposed && mainForm.IsHandleCreated)
-                            mainForm.BeginInvoke(new Action(mainForm.ShowPanel));
+                        {
+                            mainForm.BeginInvoke(new Action(() =>
+                            {
+                                // A second launch is also the user's recovery path:
+                                // make sure the tray icon is registered again.
+                                controller.ReattachTrayIcon();
+                                mainForm.ShowPanel();
+                            }));
+                        }
                     }
                     catch (ObjectDisposedException)
                     {

@@ -347,6 +347,13 @@ internal sealed class StatusSettingsForm : Form
         FormClosing += OnMainFormClosing;
         FormClosed += (_, _) =>
         {
+            // This form doubles as the long-lived tray controller. Only a real
+            // exit may tear down the tray icon and polling; closing the settings
+            // window (any close reason) while the control center keeps running
+            // must leave the notification-area icon registered.
+            if (!_allowExit)
+                return;
+
             _pollTimer.Stop();
             _pollTimer.Dispose();
             _trayIcon.Visible = false;
@@ -1329,20 +1336,49 @@ internal sealed class StatusSettingsForm : Form
 
     private void OnMainFormClosing(object? sender, FormClosingEventArgs e)
     {
-        if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
+        if (_allowExit || e.CloseReason == CloseReason.WindowsShutDown)
+            return;
+
+        // The settings window is the visible face of the tray controller: hide it
+        // instead of closing, whatever triggered the close (X button, Alt+F4,
+        // WM_CLOSE, task manager "End task"). Letting it close would run the
+        // FormClosed teardown and silently strip the tray icon and polling while
+        // the process (and its control center window) stays alive.
+        e.Cancel = true;
+        if (e.CloseReason is CloseReason.UserClosing or CloseReason.None)
         {
             TryRun(() => _trayIcon.Visible = true);
             if (!IsTrayIconRegistered())
             {
-                e.Cancel = true;
                 ShowHint("系统托盘图标暂未就绪，已保留主窗口。");
                 return;
             }
-
-            e.Cancel = true;
-            Hide();
-            ShowInTaskbar = false;
         }
+
+        // Any other close request (WM_CLOSE, task-manager style endings) simply
+        // hides the settings window; the tray controller keeps running.
+        Hide();
+        ShowInTaskbar = false;
+    }
+
+    /// <summary>
+    /// Forces the notification-area icon back into the shell. Used after an
+    /// Explorer restart and when a second launch asks the running instance to
+    /// surface, so a lost icon can always be recovered without restarting.
+    /// </summary>
+    internal void ReattachTrayIcon()
+    {
+        if (IsDisposed)
+            return;
+
+        TryRun(() =>
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Visible = true;
+            _trayText = string.Empty;
+            SetTrayText("Fenxiang");
+        });
+        StartupLog.Write("ui.tray_icon.reattached");
     }
 
     private async Task OnTrayModemClickAsync()
