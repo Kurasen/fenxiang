@@ -152,6 +152,75 @@ impl WlanLowLatencyGuard {
         ))
     }
 
+    /// Best-effort startup recovery for WLAN low-latency flags left behind by
+    /// an abnormally terminated session. Enumerates every non-Wi-Fi-Direct
+    /// physical WLAN adapter and resets media streaming mode to `0` and
+    /// background scanning to `1`. Returns the number of adapters restored.
+    pub fn restore_defaults_on_startup(trace: Option<&dyn Fn(&str)>) -> usize {
+        let Ok(handle) = WlanHandle::open(WLAN_CLIENT_VERSION_VISTA) else {
+            return 0;
+        };
+        let Some(list) = WlanInterfaceList::enumerate(&handle) else {
+            return 0;
+        };
+
+        let mut restored = 0usize;
+        for index in 0..list.count() {
+            let Some(info) = list.get(index) else {
+                continue;
+            };
+            let description = wide_slice_to_string(&info.strInterfaceDescription);
+            if should_skip_interface(&description) {
+                continue;
+            }
+            let guid = info.InterfaceGuid;
+            if is_empty_guid(&guid) {
+                continue;
+            }
+
+            let media_streaming = query_int32_opcode(
+                &handle,
+                &guid,
+                WLAN_INTF_OPCODE_MEDIA_STREAMING_MODE,
+            );
+            let background_scan = query_int32_opcode(
+                &handle,
+                &guid,
+                WLAN_INTF_OPCODE_BACKGROUND_SCAN_ENABLED,
+            );
+
+            let mut applied = false;
+            for (opcode, value) in restore_defaults_requests(media_streaming, background_scan) {
+                let data = value;
+                let ok = unsafe {
+                    WlanSetInterface(
+                        handle.raw(),
+                        &guid,
+                        WLAN_INTF_OPCODE(opcode),
+                        std::mem::size_of::<i32>() as u32,
+                        &data as *const i32 as *const c_void,
+                        None,
+                    )
+                } == 0;
+                if ok {
+                    applied = true;
+                }
+            }
+            if applied {
+                restored += 1;
+            }
+        }
+
+        if restored > 0 {
+            if let Some(callback) = trace {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    callback(&format_restored_trace(restored));
+                }));
+            }
+        }
+        restored
+    }
+
     /// Restores the prior WLAN settings and releases the native client handle.
     /// Idempotent; also invoked on `Drop`.
     pub fn dispose(&self) {
@@ -249,6 +318,27 @@ fn restore_requests(
         requests.push((WLAN_INTF_OPCODE_MEDIA_STREAMING_MODE, 0));
     }
     if background_scan_disabled {
+        requests.push((WLAN_INTF_OPCODE_BACKGROUND_SCAN_ENABLED, 1));
+    }
+    requests
+}
+
+fn format_restored_trace(count: usize) -> String {
+    format!("modem_wlan_low_latency_restored:count={}", count)
+}
+
+/// Decides which WLAN settings must be reset on startup. Media streaming
+/// mode is only reset when it is currently enabled (`> 0`); background scan
+/// is only re-enabled when it is currently disabled (`== 0`).
+fn restore_defaults_requests(
+    media_streaming: Option<i32>,
+    background_scan: Option<i32>,
+) -> Vec<(i32, i32)> {
+    let mut requests = Vec::new();
+    if matches!(media_streaming, Some(value) if value > 0) {
+        requests.push((WLAN_INTF_OPCODE_MEDIA_STREAMING_MODE, 0));
+    }
+    if matches!(background_scan, Some(value) if value == 0) {
         requests.push((WLAN_INTF_OPCODE_BACKGROUND_SCAN_ENABLED, 1));
     }
     requests
@@ -360,6 +450,35 @@ mod tests {
         assert_eq!(restore_requests(true, false), vec![(3, 0)]);
         assert_eq!(restore_requests(false, true), vec![(2, 1)]);
         assert_eq!(restore_requests(true, true), vec![(3, 0), (2, 1)]);
+    }
+
+    #[test]
+    fn startup_restore_requests_cover_flag_decision_matrix() {
+        assert!(restore_defaults_requests(Some(0), Some(1)).is_empty());
+        assert!(restore_defaults_requests(None, None).is_empty());
+        assert_eq!(restore_defaults_requests(Some(1), Some(1)), vec![(3, 0)]);
+        assert_eq!(restore_defaults_requests(Some(0), Some(0)), vec![(2, 1)]);
+        assert_eq!(
+            restore_defaults_requests(Some(1), Some(0)),
+            vec![(3, 0), (2, 1)]
+        );
+        assert_eq!(
+            restore_defaults_requests(None, Some(0)),
+            vec![(2, 1)]
+        );
+        assert!(restore_defaults_requests(None, Some(1)).is_empty());
+    }
+
+    #[test]
+    fn startup_restore_trace_is_redacted_and_counts_adapters() {
+        assert_eq!(
+            format_restored_trace(2),
+            "modem_wlan_low_latency_restored:count=2"
+        );
+        assert_eq!(
+            format_restored_trace(0),
+            "modem_wlan_low_latency_restored:count=0"
+        );
     }
 
     #[test]

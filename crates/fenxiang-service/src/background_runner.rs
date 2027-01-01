@@ -37,7 +37,7 @@ use crate::share_send_engine::{SendResult, ShareSendEngine};
 use crate::user_session_notifier::UserSessionNotifier;
 use crate::{CancellationToken, ServiceEngineError};
 
-const NETWORK_DEBOUNCE: Duration = Duration::from_millis(1000);
+const NETWORK_DEBOUNCE: Duration = Duration::from_millis(3000);
 const SEND_DEBOUNCE: Duration = Duration::from_millis(400);
 const TRAY_ALIVE_WINDOW: Duration = Duration::from_secs(10);
 const LAN_TX_SCAN_WAIT: Duration = Duration::from_millis(1500);
@@ -414,6 +414,9 @@ impl BackgroundRunner {
                     cleaned_profiles
                 ));
             }
+            fenxiang_radio::modem::wlan_low_latency::WlanLowLatencyGuard::restore_defaults_on_startup(
+                Some(&|tag: &str| inner.write_trace(tag)),
+            );
 
             let trust_path = SharedDataPaths::modem_trust_path(&inner.data_dir)
                 .map_err(|e| ServiceEngineError::Io(e.to_string()))?;
@@ -504,6 +507,14 @@ impl BackgroundRunner {
         self.stop_lan_channel();
         let _ = network_filter::set_excluded_adapter_ids_provider(None);
         let _ = self.stop_receive_async().await;
+        let modem = inner.lock_state().modem.clone();
+        if let Some(modem) = modem {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                modem.disconnect_async(None),
+            )
+            .await;
+        }
         inner.lock_state().modem = None;
         inner.write_trace("service_stop");
 
@@ -1235,7 +1246,6 @@ impl BackgroundRunner {
             Ok(()) => {
                 let status = engine.status_text();
                 self.inner.lock_state().rx = Some(Arc::clone(&engine));
-                self.inner.write_trace("rx_started");
                 self.inner.set_status_text(&status);
                 Ok(())
             }
