@@ -1423,7 +1423,8 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using var mainForm = new StatusSettingsForm(shellSendPaths, serviceMode, startupHint);
+        using var controller = new StatusSettingsForm(shellSendPaths, serviceMode, startupHint);
+        using var mainForm = new ControlCenterForm(controller);
         Application.Run(mainForm);
         GC.KeepAlive(mutex);
         mutex?.Dispose();

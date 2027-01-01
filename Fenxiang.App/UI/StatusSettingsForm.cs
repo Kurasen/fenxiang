@@ -62,6 +62,12 @@ internal sealed class StatusSettingsForm : Form
     private ModemStatusSnapshot _lastModemSnapshot = new();
     private bool _allowExit;
     private bool _updating;
+    private bool _startupInitialized;
+    private bool _serviceReachable;
+    private ServiceStatusSnapshot? _lastStatus;
+    private readonly IReadOnlyList<string>? _shellSendPaths;
+    private Action? _openMainOverride;
+    private Action? _exitOverride;
 
     private long? _lastReceivedSequence;
     private long? _lastSendEventSequence;
@@ -70,6 +76,7 @@ internal sealed class StatusSettingsForm : Form
 
     public StatusSettingsForm(IReadOnlyList<string>? shellSendPaths = null, bool serviceMode = false, string? startupHint = null)
     {
+        _shellSendPaths = shellSendPaths;
         _serviceMode = serviceMode;
         _hasStartupHint = !string.IsNullOrWhiteSpace(startupHint);
 
@@ -271,23 +278,7 @@ internal sealed class StatusSettingsForm : Form
         _pollTimer.Tick += async (_, _) => await RefreshStatusAsync();
         _pollTimer.Start();
 
-        Shown += async (_, _) =>
-        {
-            _ = EnsureTrayIconVisibleAsync();
-            await RefreshStatusAsync();
-            if (shellSendPaths is { Count: > 0 })
-            {
-                await EnqueueSendAsync(shellSendPaths);
-            }
-            if (_serviceMode && !_hasStartupHint)
-            {
-                CheckServicePathMismatch();
-                if (IsDisposed)
-                    return;
-            }
-
-            _ = CheckForUpdatesAsync(interactive: false);
-        };
+        Shown += async (_, _) => await RunStartupAsync();
 
         _trayMenu = new ContextMenuStrip
         {
@@ -649,7 +640,7 @@ internal sealed class StatusSettingsForm : Form
         return dialog.ShowDialog(this) == DialogResult.OK ? textBox.Text.Trim() : null;
     }
 
-    private void OpenReceiveFolder()
+    internal void OpenReceiveFolder()
     {
         var target = string.IsNullOrWhiteSpace(_config.SaveDirectory) ? _dataDir : _config.SaveDirectory;
         try
@@ -667,7 +658,7 @@ internal sealed class StatusSettingsForm : Form
         }
     }
 
-    private void PickAndSendFiles()
+    internal void PickAndSendFiles()
     {
         using var dialog = new OpenFileDialog
         {
@@ -676,7 +667,8 @@ internal sealed class StatusSettingsForm : Form
             AutoUpgradeEnabled = false,
         };
 
-        if (dialog.ShowDialog(this) == DialogResult.OK)
+        var owner = Visible ? this : null;
+        if (dialog.ShowDialog(owner) == DialogResult.OK)
         {
             _ = EnqueueSendAsync(dialog.FileNames);
         }
@@ -770,7 +762,7 @@ internal sealed class StatusSettingsForm : Form
         }
     }
 
-    private async Task EnqueueSendAsync(IReadOnlyList<string> files)
+    internal async Task EnqueueSendAsync(IReadOnlyList<string> files)
     {
         if (files.Count == 0)
         {
@@ -807,6 +799,8 @@ internal sealed class StatusSettingsForm : Form
 
             if (response is { Ok: true, Status: { } status })
             {
+                _lastStatus = status;
+                _serviceReachable = true;
                 _statusValue.Text = status.Running
                     ? (status.Sending ? "正在发送" : "运行中")
                     : "已停止";
@@ -861,6 +855,8 @@ internal sealed class StatusSettingsForm : Form
             }
             else
             {
+                _lastStatus = null;
+                _serviceReachable = false;
                 _statusValue.Text = "后台服务未响应";
                 _keyValue.Text = string.IsNullOrWhiteSpace(_config.Auth3KeyPath) ? "未配置" : "已配置";
                 _saveValue.Text = string.IsNullOrWhiteSpace(_config.SaveDirectory) ? "—" : _config.SaveDirectory;
@@ -1020,6 +1016,17 @@ internal sealed class StatusSettingsForm : Form
 
     private void ShowMainWindow()
     {
+        if (_openMainOverride is not null)
+        {
+            _openMainOverride();
+            return;
+        }
+
+        ShowSettingsWindow();
+    }
+
+    internal void ShowSettingsWindow()
+    {
         ShowInTaskbar = true;
         Show();
         if (WindowState == FormWindowState.Minimized)
@@ -1027,10 +1034,87 @@ internal sealed class StatusSettingsForm : Form
         Activate();
     }
 
+    /// <summary>
+    /// Wires the control-center shell as the visible main window. The tray icon and
+    /// all background polling stay in this form, which is only shown when the user
+    /// opens the full settings window from the control center.
+    /// </summary>
+    internal void AttachControlCenter(Action openMain, Action exitApp)
+    {
+        _openMainOverride = openMain;
+        _exitOverride = exitApp;
+    }
+
+    /// <summary>Starts tray registration, status polling and startup tasks while hidden.</summary>
+    internal void BeginHeadless()
+    {
+        _ = RunStartupAsync();
+    }
+
+    private async Task RunStartupAsync()
+    {
+        if (_startupInitialized)
+            return;
+        _startupInitialized = true;
+
+        _ = EnsureTrayIconVisibleAsync();
+        await RefreshStatusAsync();
+        if (_shellSendPaths is { Count: > 0 })
+        {
+            await EnqueueSendAsync(_shellSendPaths);
+        }
+        if (_serviceMode && !_hasStartupHint)
+        {
+            CheckServicePathMismatch();
+            if (IsDisposed)
+                return;
+        }
+
+        _ = CheckForUpdatesAsync(interactive: false);
+    }
+
+    internal ControlCenterSnapshot GetControlCenterSnapshot()
+    {
+        var status = _lastStatus;
+        var modem = _lastModemSnapshot;
+        var saveDirectory = status is { SaveDirectory.Length: > 0 }
+            ? status.SaveDirectory
+            : (_config.SaveDirectory ?? string.Empty);
+        var deviceName = status is { DeviceName.Length: > 0 }
+            ? status.DeviceName
+            : LocalDeviceName;
+
+        return new ControlCenterSnapshot(
+            Version: GetDisplayVersion(),
+            ServiceReachable: _serviceReachable,
+            ShareRunning: _serviceReachable && (status?.Running ?? false),
+            Sending: status?.Sending ?? false,
+            HasKey: status?.HasKey ?? !string.IsNullOrWhiteSpace(_config.Auth3KeyPath),
+            DeviceName: deviceName,
+            SaveDirectory: saveDirectory,
+            Hint: _hint.Text ?? string.Empty,
+            ReceivedSequence: status?.ReceivedSequence ?? 0,
+            LastReceivedFiles: status?.LastReceivedBatch?.FileCount ?? 0,
+            ModemState: modem.State,
+            ModemBound: modem.Bound,
+            ModemPeer: modem.PeerDeviceName ?? string.Empty,
+            ModemMessage: modem.Message ?? string.Empty,
+            ModemTransport: modem.TransportMode ?? string.Empty,
+            ModemGateway: modem.PeerP2pIp ?? string.Empty,
+            ModemRxBytes: modem.RxBytes,
+            ModemTxBytes: modem.TxBytes);
+    }
+
+    internal void RequestStatusRefresh()
+    {
+        _ = RefreshStatusAsync();
+    }
+
     private void ExitApplication()
     {
         _allowExit = true;
         Close();
+        _exitOverride?.Invoke();
     }
 
     protected override void WndProc(ref Message m)
@@ -1132,7 +1216,7 @@ internal sealed class StatusSettingsForm : Form
         await OpenModemBindDialogAsync().ConfigureAwait(true);
     }
 
-    private async Task ToggleModemAsync()
+    internal async Task ToggleModemAsync()
     {
         var disconnect = string.Equals(_lastModemSnapshot.State, "connected", StringComparison.Ordinal);
         _modemToggleButton.Enabled = false;
@@ -1179,7 +1263,7 @@ internal sealed class StatusSettingsForm : Form
         }
     }
 
-    private async Task OpenModemBindDialogAsync()
+    internal async Task OpenModemBindDialogAsync()
     {
         using var dialog = new ModemBindDialog(
             Font,
@@ -1240,13 +1324,16 @@ internal sealed class StatusSettingsForm : Form
                 }
             });
 
-        dialog.ShowDialog(this);
+        if (Visible)
+            dialog.ShowDialog(this);
+        else
+            dialog.ShowDialog();
         await RefreshStatusAsync().ConfigureAwait(true);
         if (dialog.BindSucceeded)
             ShowHint("绑定成功，可点击「开启通信共享」测试纯蓝牙触发。");
     }
 
-    private async Task UnbindModemAsync()
+    internal async Task UnbindModemAsync()
     {
         var confirm = MessageBox.Show(
             this,
