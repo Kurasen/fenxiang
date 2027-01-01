@@ -58,6 +58,8 @@ public static class ServiceBackgroundRunner
         private long _receivedSequence;
         private long _sendEventSequence;
         private long _modemDisconnectSequence;
+        private long _clipboardSequence;
+        private string? _lastClipboardText;
         private DateTimeOffset _lastTrayClientSeenUtc;
         private ServiceReceivedBatch? _lastReceivedBatch;
         private ServiceSendEvent? _lastSendEvent;
@@ -317,7 +319,15 @@ public static class ServiceBackgroundRunner
                     Modem = modemSnapshot,
                     ModemDisconnectSequence = _modemDisconnectSequence,
                     LastModemDisconnect = _lastModemDisconnect,
+                    ClipboardSequence = _clipboardSequence,
+                    LastClipboardText = _lastClipboardText,
                 };
+
+                // Deliver the clipboard text once: a snapshot is polled every couple of
+                // seconds, so re-sending the full text on every poll would keep the
+                // string alive in both processes and re-serialize it endlessly.
+                if (_lastClipboardText is not null)
+                    _lastClipboardText = null;
             }
 
             return new ServiceIpcResponse { Ok = true, Status = snapshot };
@@ -866,7 +876,17 @@ public static class ServiceBackgroundRunner
                     displayName,
                     () => ResolveReceiveDirectory(ConfigSnapshot()),
                     ip => _lanDiscovery?.GetPeerNameByHost(ip),
-                    _ => { });
+                    text =>
+                    {
+                        lock (_stateLock)
+                        {
+                            _clipboardSequence++;
+                            _lastClipboardText = text;
+                        }
+
+                        // Never log clipboard contents; only the length.
+                        WriteTrace($"lan_clipboard_rx:len={text.Length}");
+                    });
                 _lanEngine.OnIncomingOfferAsync =
                     static (_, _) => Task.FromResult(true);
                 _lanEngine.ReceiveCompleted += OnLanReceiveCompleted;
@@ -931,6 +951,12 @@ public static class ServiceBackgroundRunner
             string peerIp,
             StarRiverReceiveResult res)
         {
+            // A phone text share arrives as the "Huawei Share.txt" pseudo-file;
+            // the engine has already decoded it and raised the clipboard
+            // callback. Do not report it as an empty file batch.
+            if (res.SavedFiles.Count == 0 && res.ClipboardText is not null)
+                return;
+
             var rxMs = Math.Max(1L, res.ElapsedMs);
             var xferMs = res.TransferMs > 0 ? res.TransferMs : rxMs;
             var rxMb = res.TotalBytes / 1048576.0;

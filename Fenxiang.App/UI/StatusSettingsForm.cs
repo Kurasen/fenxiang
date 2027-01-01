@@ -66,6 +66,7 @@ internal sealed class StatusSettingsForm : Form
     private long? _lastReceivedSequence;
     private long? _lastSendEventSequence;
     private long? _lastModemDisconnectSequence;
+    private long? _lastClipboardSequence;
 
     public StatusSettingsForm(IReadOnlyList<string>? shellSendPaths = null, bool serviceMode = false, string? startupHint = null)
     {
@@ -843,6 +844,18 @@ internal sealed class StatusSettingsForm : Form
                     TryShowModemDisconnectToast(modemDisc, allowInitial: false);
                 }
 
+                if (_lastClipboardSequence is not long previousClip || status.ClipboardSequence < previousClip)
+                {
+                    // First poll, or the service restarted and its counter reset.
+                    _lastClipboardSequence = status.ClipboardSequence;
+                }
+                else if (status.ClipboardSequence > previousClip &&
+                         !string.IsNullOrEmpty(status.LastClipboardText))
+                {
+                    _lastClipboardSequence = status.ClipboardSequence;
+                    ApplyRemoteClipboard(status.LastClipboardText!);
+                }
+
                 if (status.Modem is not null)
                     ApplyModemSnapshot(status.Modem);
             }
@@ -862,6 +875,29 @@ internal sealed class StatusSettingsForm : Form
         }
 
         _serviceButton.Text = IsServiceInstalled() ? "卸载 Windows 后台服务" : "安装并启动 Windows 后台服务";
+    }
+
+    private void ApplyRemoteClipboard(string text)
+    {
+        var length = text.Length;
+        var applied = false;
+        try
+        {
+            // SetDataObject with retries: the clipboard is a shared OS resource
+            // that another process may hold open for a few milliseconds.
+            System.Windows.Forms.Clipboard.SetDataObject(text, true, 5, 80);
+            applied = true;
+        }
+        catch (Exception ex) when (ex is ExternalException or ArgumentException)
+        {
+            StartupLog.Write("clipboard_set_failed:" + ex.GetType().Name);
+        }
+
+        var body = applied
+            ? $"已同步剪贴板文本（{length} 字），可直接粘贴。"
+            : $"收到剪贴板文本（{length} 字），但写入系统剪贴板失败，请重新分享。";
+        ShowHint(body);
+        _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 剪贴板已同步", body, openDirectory: null));
     }
 
     private ModemShareEngine EnsureLocalModemEngine()

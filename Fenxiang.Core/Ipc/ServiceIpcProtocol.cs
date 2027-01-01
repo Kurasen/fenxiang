@@ -146,6 +146,15 @@ public sealed class ServiceStatusSnapshot
 
     /// <summary>Most recent communication-sharing disconnect summary, if any.</summary>
     public ServiceModemDisconnectEvent? LastModemDisconnect { get; set; }
+
+    /// <summary>Monotonic count of clipboard texts received over the LAN channel.</summary>
+    public long ClipboardSequence { get; set; }
+
+    /// <summary>
+    /// Clipboard text waiting for the tray to pick up (served once, then cleared by
+    /// the status handler so large texts are not re-sent on every poll).
+    /// </summary>
+    public string? LastClipboardText { get; set; }
 }
 
 /// <summary>Redacted summary of one disconnected communication-sharing session.</summary>
