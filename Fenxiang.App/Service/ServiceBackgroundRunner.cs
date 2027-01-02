@@ -53,6 +53,7 @@ public static class ServiceBackgroundRunner
         private StarRiverIdentity? _lanIdentity;
         private StarRiverEngine? _lanEngine;
         private StarRiverDiscovery? _lanDiscovery;
+        private TextInboxServer? _inbox;
         private int _queueGeneration;
         private int _networkChangeGeneration;
         private bool _sending;
@@ -979,6 +980,23 @@ public static class ServiceBackgroundRunner
                 _lanDiscovery = new StarRiverDiscovery(_lanIdentity, displayName, port);
                 _lanDiscovery.Start();
                 WriteTrace("lan_started:" + port);
+
+                // Phone -> PC text / file inbox and UDP discovery responder on the
+                // same port the phone app listens on for PC -> phone pushes.
+                int inboxPort = cfg.TextSyncPort is > 0 and <= 65535
+                    ? cfg.TextSyncPort
+                    : TextSyncProtocol.DefaultPort;
+                var inbox = new TextInboxServer(
+                    inboxPort,
+                    () => ResolveReceiveDirectory(ConfigSnapshot()),
+                    () => AppConfig.SanitizeDeviceName(ConfigSnapshot().DeviceName),
+                    OnInboxText,
+                    OnInboxFile,
+                    WriteTrace);
+                if (inbox.Start())
+                    _inbox = inbox;
+                else
+                    inbox.Dispose();
             }
             catch (Exception ex)
             {
@@ -989,12 +1007,26 @@ public static class ServiceBackgroundRunner
 
         private void StopLanChannel()
         {
+            var inbox = _inbox;
             var discovery = _lanDiscovery;
             var engine = _lanEngine;
             var identity = _lanIdentity;
+            _inbox = null;
             _lanDiscovery = null;
             _lanEngine = null;
             _lanIdentity = null;
+
+            if (inbox is not null)
+            {
+                try
+                {
+                    inbox.Dispose();
+                }
+                catch
+                {
+                    // Best effort during stop/reload.
+                }
+            }
 
             if (engine is not null)
             {
@@ -1027,6 +1059,46 @@ public static class ServiceBackgroundRunner
             {
                 // Best effort during stop/reload.
             }
+        }
+
+        /// <summary>
+        /// Text pushed by the phone app over the TCP 5690 inbox. It is surfaced
+        /// through the same one-shot clipboard field the Huawei Share text path
+        /// uses, so the tray writes it to the Windows clipboard and toasts.
+        /// </summary>
+        private void OnInboxText(InboxText message)
+        {
+            lock (_stateLock)
+            {
+                _clipboardSequence++;
+                _lastClipboardText = message.Text;
+            }
+            // Never log clipboard contents; only the length.
+            WriteTrace($"text_rx:chars={message.Text.Length}");
+        }
+
+        /// <summary>
+        /// File pushed by the phone app over the TCP 5690 inbox. It is already
+        /// saved into the receive directory; record it as a received batch so
+        /// the tray/control center reflect it like a Huawei Share receive.
+        /// </summary>
+        private void OnInboxFile(InboxFile file)
+        {
+            var saveDir = ResolveReceiveDirectory(ConfigSnapshot());
+            lock (_stateLock)
+            {
+                _receivedSequence++;
+                _lastReceivedBatch = new ServiceReceivedBatch
+                {
+                    Sequence = _receivedSequence,
+                    FileCount = 1,
+                    TotalBytes = file.Bytes,
+                    SaveDirectory = saveDir,
+                    FirstFileName = file.Name,
+                };
+            }
+            WriteTrace($"file_rx:bytes={file.Bytes}");
+            UserSessionNotifier.TryNotify("Fenxiang — 已收到手机文件", file.Name, saveDir);
         }
 
         private void OnLanReceiveCompleted(
