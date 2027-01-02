@@ -1425,6 +1425,7 @@ internal static class Program
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += OnThreadException;
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => StartupLog.Write("process_exit");
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using var showCenterEvent = CreateShowControlCenterEvent();
@@ -1469,6 +1470,7 @@ internal static class Program
         }
         finally
         {
+            StartupLog.Write("tray_exit");
             showRegistration?.Unregister(null);
         }
 
@@ -1509,16 +1511,29 @@ internal static class Program
     private static void OnThreadException(
         object? sender, ThreadExceptionEventArgs e)
     {
-        StartupLog.Write("unhandled:" + e.Exception.GetType().Name);
+        StartupLog.Write("unhandled:" + DescribeException(e.Exception));
     }
 
     private static void OnUnhandledException(
         object? sender, UnhandledExceptionEventArgs e)
     {
-        var name = e.ExceptionObject is Exception exception
-            ? exception.GetType().Name
+        var description = e.ExceptionObject is Exception exception
+            ? DescribeException(exception)
             : "unknown";
-        StartupLog.Write("unhandled:" + name);
+        StartupLog.Write("unhandled:" + description);
+    }
+
+    private static string DescribeException(Exception exception)
+    {
+        var type = exception.GetType().Name;
+        var message = exception.Message;
+        if (string.IsNullOrWhiteSpace(message))
+            return type;
+
+        message = message.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (message.Length > 160)
+            message = message[..160];
+        return type + ": " + message;
     }
 
     // ---- CLI -------------------------------------------------------------

@@ -318,7 +318,11 @@ internal sealed class StatusSettingsForm : Form
         var traySendClipboardItem = MakeTrayItem("发送剪贴板到手机");
         traySendClipboardItem.Click += async (_, _) => await SendClipboardTextAsync();
         var trayExitItem = MakeTrayItem("退出");
-        trayExitItem.Click += (_, _) => ExitApplication();
+        trayExitItem.Click += (_, _) =>
+        {
+            StartupLog.Write("ui.tray_menu.exit");
+            ExitApplication();
+        };
 
         _trayMenu.Items.AddRange(new ToolStripItem[]
         {
@@ -1376,6 +1380,7 @@ internal sealed class StatusSettingsForm : Form
 
     private void ExitApplication()
     {
+        StartupLog.Write("ui.exit_application");
         _allowExit = true;
         Close();
         _exitOverride?.Invoke();

@@ -407,6 +407,7 @@ internal sealed class ControlCenterForm : Form
 
     internal void ExitFromTray()
     {
+        StartupLog.Write("ui.exit_from_tray");
         _allowExit = true;
         StopAnimTimer();
         Close();
@@ -414,7 +415,9 @@ internal sealed class ControlCenterForm : Form
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
-        if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
+        var cancel = !_allowExit && e.CloseReason == CloseReason.UserClosing;
+        StartupLog.Write("ui.form_closing:" + e.CloseReason + (cancel ? ":cancelled" : string.Empty));
+        if (cancel)
         {
             e.Cancel = true;
             HidePanel(autoHide: false);
