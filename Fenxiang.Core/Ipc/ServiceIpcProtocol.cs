@@ -50,7 +50,7 @@ public sealed class ServiceIpcRequest
 
     /// <summary>
     /// One of <c>status</c>, <c>reload</c>, <c>discover</c>, <c>send</c>,
-    /// <c>enqueue_send</c>, <c>send_text</c> or a modem command.
+    /// <c>enqueue_send</c>, <c>send_text</c>, <c>send_image</c> or a modem command.
     /// </summary>
     public string Command { get; set; } = string.Empty;
 
@@ -59,6 +59,9 @@ public sealed class ServiceIpcRequest
 
     /// <summary>UTF-8 text payload for <c>send_text</c>.</summary>
     public string? Text { get; set; }
+
+    /// <summary>Local PNG path for <c>send_image</c> (deleted by the caller afterwards).</summary>
+    public string? ImagePath { get; set; }
 
     /// <summary>Optional previously discovered target summary.</summary>
     public string? TargetSummaryHex { get; set; }
@@ -112,8 +115,9 @@ public sealed class ServiceIpcResponse
 }
 
 /// <summary>
-/// Redacted outcome of one PC -> phone text push. Never carries the text
-/// itself; only the target display name/host, character count and error code.
+/// Redacted outcome of one PC -> phone clipboard push. Never carries the text
+/// or image bytes themselves; only the target display name/host, payload kind
+/// and size and an error code.
 /// </summary>
 public sealed class ServiceTextSendResult
 {
@@ -126,6 +130,12 @@ public sealed class ServiceTextSendResult
     public string TargetHost { get; set; } = string.Empty;
 
     public int Chars { get; set; }
+
+    /// <summary><c>text</c> or <c>image</c>.</summary>
+    public string Kind { get; set; } = "text";
+
+    /// <summary>Image byte count when <see cref="Kind"/> is <c>image</c>; 0 for text.</summary>
+    public long ImageBytes { get; set; }
 }
 
 /// <summary>Non-blocking state snapshot returned by the <c>status</c> command.</summary>

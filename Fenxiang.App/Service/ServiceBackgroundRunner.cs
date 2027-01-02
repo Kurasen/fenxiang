@@ -279,6 +279,7 @@ public static class ServiceBackgroundRunner
                 "discover" => HandleDiscoverAsync(request, ct),
                 "send" => HandleSendAsync(request, ct),
                 "send_text" => HandleSendTextAsync(request, ct),
+                "send_image" => HandleSendImageAsync(request, ct),
                 "enqueue_send" => Task.FromResult(HandleEnqueue(request)),
                 "clear_log" => Task.FromResult(HandleClearLog()),
                 "modem_connect" => HandleModemConnectAsync(ct),
@@ -563,21 +564,15 @@ public static class ServiceBackgroundRunner
         }
 
         /// <summary>
-        /// Pushes a plain-text payload to the HarmonyOS FenxiangClip receiver.
-        /// The target is either the configured <see cref="AppConfig.TextSyncHost"/>
-        /// or the phone peer already discovered over StarRiver (5684), so no
-        /// second discovery protocol is needed on the PC side.
+        /// Resolves the phone-side FenxiangClip receiver: the configured
+        /// <see cref="AppConfig.TextSyncHost"/> or the phone peer already
+        /// discovered over StarRiver (5684), so no second discovery protocol
+        /// is needed on the PC side.
         /// </summary>
-        private async Task<ServiceIpcResponse> HandleSendTextAsync(ServiceIpcRequest request, CancellationToken ct)
+        private async Task<(string Host, string TargetName, int Port)> ResolveTextTargetAsync(CancellationToken ct)
         {
-            string text = request.Text ?? string.Empty;
-            if (text.Length == 0)
-                return ServiceIpcResponse.Failure("text_empty");
-            if (text.Length > TextSyncProtocol.MaxTextChars)
-                return ServiceIpcResponse.Failure("text_too_large");
-
             var cfg = ConfigSnapshot();
-            string? host = null;
+            string host = string.Empty;
             string targetName = string.Empty;
             if (!string.IsNullOrWhiteSpace(cfg.TextSyncHost))
             {
@@ -614,13 +609,29 @@ public static class ServiceBackgroundRunner
                 }
             }
 
+            int port = cfg.TextSyncPort is > 0 and <= 65535 ? cfg.TextSyncPort : TextSyncProtocol.DefaultPort;
+            return (host, targetName, port);
+        }
+
+        /// <summary>
+        /// Pushes a plain-text payload to the HarmonyOS FenxiangClip receiver.
+        /// </summary>
+        private async Task<ServiceIpcResponse> HandleSendTextAsync(ServiceIpcRequest request, CancellationToken ct)
+        {
+            string text = request.Text ?? string.Empty;
+            if (text.Length == 0)
+                return ServiceIpcResponse.Failure("text_empty");
+            if (text.Length > TextSyncProtocol.MaxTextChars)
+                return ServiceIpcResponse.Failure("text_too_large");
+
+            var (host, targetName, port) = await ResolveTextTargetAsync(ct).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(host))
             {
                 WriteTrace("text_tx_no_target");
                 return ServiceIpcResponse.Failure("no_target");
             }
 
-            int port = cfg.TextSyncPort is > 0 and <= 65535 ? cfg.TextSyncPort : TextSyncProtocol.DefaultPort;
+            var cfg = ConfigSnapshot();
             string fromName = string.IsNullOrWhiteSpace(cfg.DeviceName) ? Environment.MachineName : cfg.DeviceName;
             TextSendResult result = await TextSyncClient
                 .SendTextAsync(host, port, text, fromName, ct)
@@ -639,6 +650,73 @@ public static class ServiceBackgroundRunner
                     TargetName = targetName,
                     TargetHost = host,
                     Chars = text.Length,
+                    Kind = "text",
+                },
+            };
+        }
+
+        /// <summary>
+        /// Pushes a clipboard image (PNG written by the tray to a temp file) to
+        /// the HarmonyOS FenxiangClip receiver: an <c>image_begin</c> JSON frame
+        /// followed by the raw bytes on the same 5690 connection the text push
+        /// uses. The receiver copies the decoded image into the phone clipboard
+        /// before acknowledging.
+        /// </summary>
+        private async Task<ServiceIpcResponse> HandleSendImageAsync(ServiceIpcRequest request, CancellationToken ct)
+        {
+            string path = request.ImagePath ?? string.Empty;
+            if (path.Length == 0)
+                return ServiceIpcResponse.Failure("image_missing");
+
+            long size;
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists)
+                    return ServiceIpcResponse.Failure("image_missing");
+                size = info.Length;
+            }
+            catch (Exception ex) when (ex is IOException
+                                           or UnauthorizedAccessException
+                                           or ArgumentException
+                                           or NotSupportedException
+                                           or System.Security.SecurityException)
+            {
+                return ServiceIpcResponse.Failure("image_missing");
+            }
+
+            if (size <= 0)
+                return ServiceIpcResponse.Failure("image_empty");
+            if (size > TextSyncProtocol.MaxImageBytes)
+                return ServiceIpcResponse.Failure("image_too_large");
+
+            var (host, targetName, port) = await ResolveTextTargetAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(host))
+            {
+                WriteTrace("image_tx_no_target");
+                return ServiceIpcResponse.Failure("no_target");
+            }
+
+            var cfg = ConfigSnapshot();
+            string fromName = string.IsNullOrWhiteSpace(cfg.DeviceName) ? Environment.MachineName : cfg.DeviceName;
+            ImageSendResult result = await TextSyncClient
+                .SendImageAsync(host, port, path, fromName, ct)
+                .ConfigureAwait(false);
+            WriteTrace(result.Ok
+                ? $"image_tx_ok:bytes={size}"
+                : "image_tx_err:" + (result.Error ?? "unknown"));
+            return new ServiceIpcResponse
+            {
+                Ok = result.Ok,
+                Error = result.Ok ? null : result.Error,
+                TextResult = new ServiceTextSendResult
+                {
+                    Ok = result.Ok,
+                    Error = result.Error,
+                    TargetName = targetName,
+                    TargetHost = host,
+                    Kind = "image",
+                    ImageBytes = size,
                 },
             };
         }

@@ -999,9 +999,10 @@ internal sealed class StatusSettingsForm : Form
     }
 
     /// <summary>
-    /// Reads the Windows clipboard text and pushes it to the phone-side
-    /// FenxiangClip receiver through the background service. The service owns
-    /// the LAN peer list (discovered over StarRiver 5684) and the TCP push.
+    /// Reads the Windows clipboard and pushes it to the phone-side FenxiangClip
+    /// receiver through the background service. Text is preferred when the
+    /// clipboard holds both; an image-only clipboard (for example a screenshot)
+    /// is encoded as PNG and sent with the <c>send_image</c> command.
     /// </summary>
     internal async Task<ClipboardSendOutcome> SendClipboardTextAsync()
     {
@@ -1009,7 +1010,7 @@ internal sealed class StatusSettingsForm : Form
         try
         {
             text = System.Windows.Forms.Clipboard.ContainsText()
-                ? System.Windows.Forms.Clipboard.GetText()
+                ? System.Windows.Forms.Clipboard.GetText() ?? string.Empty
                 : string.Empty;
         }
         catch (Exception ex) when (ex is ExternalException or ArgumentException)
@@ -1021,7 +1022,11 @@ internal sealed class StatusSettingsForm : Form
 
         if (text.Length == 0)
         {
-            const string emptyMessage = "剪贴板为空，没有可发送的文本。";
+            byte[]? png = TryReadClipboardImagePng();
+            if (png is { Length: > 0 })
+                return await SendClipboardImageAsync(png).ConfigureAwait(true);
+
+            const string emptyMessage = "剪贴板为空，没有可发送的文本或图片。";
             ShowHint(emptyMessage);
             _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 发送剪贴板", emptyMessage, openDirectory: null));
             return new ClipboardSendOutcome(false, emptyMessage);
@@ -1070,15 +1075,173 @@ internal sealed class StatusSettingsForm : Form
         }
     }
 
+    /// <summary>
+    /// Reads an image from the Windows clipboard and encodes it as PNG.
+    /// WPF's reader is tried first because it preserves the alpha channel of
+    /// CF_DIBV5 screenshots and accepts the "PNG" clipboard format directly;
+    /// the GDI+ reader is the fallback for formats WPF cannot decode. Returns
+    /// null when the clipboard holds no readable image.
+    /// </summary>
+    private static byte[]? TryReadClipboardImagePng()
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                if (System.Windows.Clipboard.ContainsImage())
+                {
+                    var source = System.Windows.Clipboard.GetImage();
+                    if (source is not null)
+                    {
+                        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(source));
+                        using var png = new MemoryStream();
+                        encoder.Save(png);
+                        if (png.Length > 0)
+                            return png.ToArray();
+                    }
+                }
+                break;
+            }
+            catch (COMException) when (attempt < 2)
+            {
+                // Another process (clipboard manager, screenshot tool) briefly
+                // holds the clipboard open; retry after a short pause.
+                Thread.Sleep(40);
+            }
+            catch (Exception ex) when (ex is ExternalException or NotSupportedException or ArgumentException or IOException)
+            {
+                StartupLog.Write("clipboard_image_wpf_failed:" + ex.GetType().Name);
+                break;
+            }
+        }
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                if (!System.Windows.Forms.Clipboard.ContainsImage())
+                    return null;
+                using var image = System.Windows.Forms.Clipboard.GetImage();
+                if (image is null)
+                    return null;
+                using var png = new MemoryStream();
+                image.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                return png.Length > 0 ? png.ToArray() : null;
+            }
+            catch (COMException) when (attempt < 2)
+            {
+                Thread.Sleep(40);
+            }
+            catch (Exception ex) when (ex is ExternalException or ArgumentException or IOException or InvalidOperationException)
+            {
+                StartupLog.Write("clipboard_image_gdi_failed:" + ex.GetType().Name);
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Writes the PNG to a private temp file and asks the background service to
+    /// push it to the phone. The service runs as LocalSystem and reads the file
+    /// over the loopback IPC; the temp directory is always removed afterwards.
+    /// </summary>
+    private async Task<ClipboardSendOutcome> SendClipboardImageAsync(byte[] png)
+    {
+        if (png.LongLength > TextSyncProtocol.MaxImageBytes)
+        {
+            var tooLarge = $"剪贴板图片过大（{FormatBytes(png.LongLength)}，上限 {FormatBytes(TextSyncProtocol.MaxImageBytes)}）。";
+            ShowHint(tooLarge);
+            _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 发送剪贴板", tooLarge, openDirectory: null));
+            return new ClipboardSendOutcome(false, tooLarge);
+        }
+
+        string? tempDir = null;
+        try
+        {
+            tempDir = Path.Combine(Path.GetTempPath(), "fenxiang-clip", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var path = Path.Combine(tempDir, $"clipboard-{stamp}.png");
+            File.WriteAllBytes(path, png);
+
+            ServiceIpcResponse? response;
+            try
+            {
+                response = await ServiceIpcClient.TrySendAsync(
+                    ServiceIpcPath,
+                    new ServiceIpcRequest { Command = "send_image", ImagePath = path },
+                    60000,
+                    CancellationToken.None).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                var sendFailed = "发送剪贴板图片失败：" + ex.GetType().Name;
+                ShowHint(sendFailed);
+                return new ClipboardSendOutcome(false, sendFailed);
+            }
+
+            if (response is { Ok: true })
+            {
+                var target = response.TextResult?.TargetName;
+                var body = string.IsNullOrWhiteSpace(target)
+                    ? $"已发送剪贴板图片（{FormatBytes(png.LongLength)}）。"
+                    : $"已发送剪贴板图片（{FormatBytes(png.LongLength)}）到 {target}。";
+                ShowHint(body);
+                _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 剪贴板图片已发送", body, openDirectory: null));
+                return new ClipboardSendOutcome(true, body);
+            }
+
+            var failed = "发送剪贴板图片失败：" + DescribeTextSendError(response?.Error);
+            ShowHint(failed);
+            _ = Task.Run(() => NativeToastNotifier.TryShow("Fenxiang — 剪贴板图片发送失败", failed, openDirectory: null));
+            return new ClipboardSendOutcome(false, failed);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            var fileFailed = "准备剪贴板图片失败：" + ex.GetType().Name;
+            ShowHint(fileFailed);
+            return new ClipboardSendOutcome(false, fileFailed);
+        }
+        finally
+        {
+            if (tempDir is not null)
+            {
+                try
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Best effort; the OS temp cleaner removes leftovers.
+                }
+            }
+        }
+    }
+
+    private static string FormatBytes(long bytes) => bytes >= 1024 * 1024
+        ? $"{bytes / 1024.0 / 1024.0:F1} MB"
+        : $"{Math.Max(1, (bytes + 1023) / 1024)} KB";
+
     private static string DescribeTextSendError(string? error) => error switch
     {
         null or "" => "后台服务未响应",
         "no_target" => "未发现手机，请确认手机与电脑在同一 Wi-Fi 且已打开「Fenxiang 剪贴板」",
         "connect_failed" => "连接手机 5690 端口失败，请确认手机端「Fenxiang 剪贴板」正在运行",
         "timeout" => "连接手机超时，请确认手机端 App 正在运行",
-        "rejected" => "手机端拒绝了这条文本",
+        "rejected" => "手机端拒绝了这条消息",
         "text_empty" => "剪贴板为空",
         "text_too_large" => "文本过长",
+        "image_missing" => "读取剪贴板图片失败",
+        "image_empty" => "剪贴板图片为空",
+        "image_too_large" => $"图片过大，超出手机端上限（{FormatBytes(TextSyncProtocol.MaxImageBytes)}）",
+        "image_changed" => "图片在发送过程中被修改，请重试",
+        "image_io" => "手机端保存图片失败",
+        "image_decode_failed" => "手机端无法解码这张图片",
+        "unsupported" => "手机端 App 版本过旧，暂不支持该消息类型，请更新手机端",
+        "bad_payload" => "手机端无法解析这条消息",
+        "bad_ack" => "手机端返回了无法识别的内容",
         _ => error,
     };
 
